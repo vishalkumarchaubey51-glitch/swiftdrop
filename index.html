@@ -234,7 +234,17 @@
             <p class="helper-text" id="joinHelperText">
               You can paste either the 6-character code <em>or</em> the full share link. Works across Wi-Fi, cities, and 4G/5G.
             </p>
-            <div class="error-banner" id="joinError" hidden></div>
+            <div class="connect-stage" id="joinStage" hidden>
+              <span class="stage-spinner"></span>
+              <span id="joinStageText">Preparing connection…</span>
+            </div>
+            <div class="error-banner" id="joinError" hidden>
+              <div id="joinErrorText"></div>
+              <div class="error-actions" id="joinErrorActions">
+                <button class="btn btn-secondary btn-sm" id="retryConnectBtn" type="button">Retry Connection</button>
+                <button class="btn btn-ghost btn-sm" id="openTurnSetupBtn" type="button">Setup Free TURN (4G/5G)</button>
+              </div>
+            </div>
           </form>
         </div>
       </section>
@@ -478,15 +488,16 @@
         <div class="setting-divider"></div>
 
         <div class="setting-group">
-          <div class="field-label">Custom TURN Server (Optional — for strict 4G/5G/NAT)</div>
+          <div class="field-label">Custom TURN Server (Free — for strict Jio/Airtel 4G/5G)</div>
           <p class="setting-hint">
-            Leave blank for normal Direct P2P. If two mobile networks fail to connect, add a free TURN server (e.g. from <strong>metered.ca</strong>).
+            Direct P2P works automatically on most Wi-Fi. If two mobile networks time out, grab free TURN credentials from <a href="https://www.metered.ca/tools/openrelay/" target="_blank" rel="noopener noreferrer">metered.ca/openrelay</a> and paste either the fields below <em>or</em> the JSON block.
           </p>
-          <input type="text" id="turnUrlInput" class="text-input" placeholder="turn:a.relay.metered.ca:80" />
+          <input type="text" id="turnUrlInput" class="text-input" placeholder="turn:a.relay.metered.ca:80, turn:a.relay.metered.ca:443?transport=tcp" />
           <div class="two-col">
             <input type="text" id="turnUserInput" class="text-input" placeholder="TURN username" />
             <input type="password" id="turnPassInput" class="text-input" placeholder="TURN credential" />
           </div>
+          <textarea id="turnJsonInput" class="text-input turn-json-input" rows="2" placeholder='Or paste full Metered iceServers JSON here (auto-fills above)'></textarea>
         </div>
       </div>
       <div class="modal-footer">
