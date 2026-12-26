@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SwiftDrop — High-Speed P2P File Sharing</title>
+  <meta name="description" content="Direct device-to-device, end-to-end encrypted, high-speed file sharing for any distance. Zero server storage, unlimited file size with disk streaming." />
+  <meta name="theme-color" content="#f5f8fc" id="metaThemeColor" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230284c7'/%3E%3Cpath d='M36 8L14 36h16l-2 20 22-28H34l2-20z' fill='%23ffffff'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
+
+  <!-- Full-window drop overlay when connected -->
+  <div class="drop-overlay" id="dropOverlay" hidden>
+    <div class="drop-overlay-inner">
+      <div class="drop-overlay-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      </div>
+      <strong>Drop files or folders to send</strong>
+      <span>Direct high-speed P2P transfer</span>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <a href="./" class="brand" id="brandLink">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M13.5 2L4.5 13.2H11.6L10.5 22L19.5 10.8H12.4L13.5 2Z" fill="currentColor" />
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">Swift<span>Drop</span></span>
+          <span class="brand-tag">P2P · NO SERVER</span>
+        </span>
+      </a>
+
+      <div class="topbar-actions">
+        <div class="status-pill" id="globalStatus" data-state="idle">
+          <span class="status-dot"></span>
+          <span class="status-label" id="globalStatusText">Initializing</span>
+        </div>
+
+        <button class="icon-btn" id="soundToggleBtn" type="button" title="Toggle completion sound" aria-label="Toggle completion sound" aria-pressed="true">
+          <svg id="soundIconOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+          <svg id="soundIconOff" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          </svg>
+        </button>
+
+        <button class="icon-btn" id="themeToggleBtn" type="button" title="Switch Light / Dark Mode" aria-label="Switch Light or Dark Mode">
+          <svg id="themeIconSun" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+          <svg id="themeIconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+
+        <button class="icon-btn" id="openHelpBtn" type="button" title="Public Link &amp; Free Hosting Guide" aria-label="Public Link and Free Hosting Guide">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="2" y1="12" x2="22" y2="12"></line>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+          </svg>
+        </button>
+
+        <button class="icon-btn" id="openSettingsBtn" type="button" title="Network &amp; Speed Settings" aria-label="Network and Speed Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="main">
+      <!-- Compact Hero (tightened so QR & actions sit above the fold) -->
+      <section class="hero" id="heroSection">
+        <div class="hero-badges">
+          <span class="mini-badge">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            E2E Encrypted
+          </span>
+          <span class="mini-badge">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            Raw Binary WebRTC
+          </span>
+          <span class="mini-badge" id="diskModeBadge">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Checking Disk Mode
+          </span>
+        </div>
+        <h1>Share files at full speed. <span>Any distance.</span></h1>
+        <p class="hero-sub">
+          Direct peer-to-peer streaming with zero server storage, folders &amp; instant text sharing, and 100 GB+ disk mode.
+        </p>
+      </section>
+
+      <!-- Connect Panel (Shown before connected) -->
+      <section class="card connect-card" id="connectPanel">
+        <div class="mode-tabs" role="tablist" aria-label="Transfer Mode">
+          <button class="mode-tab active" role="tab" aria-selected="true" data-mode="host" id="tabHost" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            Send / Create Room
+          </button>
+          <button class="mode-tab" role="tab" aria-selected="false" data-mode="join" id="tabJoin" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Receive / Join Room
+          </button>
+        </div>
+
+        <!-- HOST / CREATE VIEW -->
+        <div class="mode-view active" id="hostView">
+          <div class="room-grid">
+            <div class="room-info">
+              <div class="field-label">Your Room Code <span class="label-hint">(click to copy)</span></div>
+              <div class="code-display-row">
+                <button class="code-box" id="myRoomCode" type="button" title="Click to copy room code">------</button>
+                <button class="btn btn-secondary" id="copyCodeBtn" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  Copy
+                </button>
+                <button class="btn btn-ghost btn-icon-only" id="regenCodeBtn" type="button" title="Generate new room code" aria-label="Generate new room code">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                </button>
+              </div>
+
+              <!-- Public Link Preview & Smart Localhost Notice -->
+              <div class="public-link-box" id="publicLinkBox">
+                <div class="link-row">
+                  <span class="link-badge" id="linkTypeBadge" data-kind="local">LOCAL</span>
+                  <input type="text" class="link-preview" id="shareLinkPreview" readonly aria-label="Shareable room link" value="Preparing link…" />
+                  <button class="btn btn-primary btn-sm" id="copyLinkBtn" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    Copy Link
+                  </button>
+                </div>
+
+                <div class="local-notice" id="localLinkNotice" hidden>
+                  <span>
+                    <strong>Local-only link:</strong> Dusre phone/PC pe ye open nahi hoga. Public link ke liye 15 sec mein free host karo ya apna Public URL set karo.
+                  </span>
+                  <button class="inline-link-btn" id="openPublicGuideInline" type="button">Make Public →</button>
+                </div>
+              </div>
+
+              <!-- Quick Share Actions (WhatsApp / Telegram / Copy Invite / Native Share) -->
+              <div class="share-actions">
+                <a class="btn btn-social btn-whatsapp btn-sm" id="whatsappShareBtn" href="#" target="_blank" rel="noopener noreferrer">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                  WhatsApp
+                </a>
+                <a class="btn btn-social btn-telegram btn-sm" id="telegramShareBtn" href="#" target="_blank" rel="noopener noreferrer">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                  Telegram
+                </a>
+                <button class="btn btn-secondary btn-sm" id="copyInviteBtn" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
+                  Copy Invite
+                </button>
+                <button class="btn btn-secondary btn-sm" id="nativeShareBtn" type="button" hidden>
+                  Share…
+                </button>
+              </div>
+
+              <p class="helper-text" id="hostHelperText">
+                Room is starting… share the code, link, or QR to connect directly.
+              </p>
+
+              <!-- Pre-queue dropzone so sender can drop files or folders while waiting -->
+              <div class="mini-dropzone" id="preQueueDropzone" tabindex="0" role="button" aria-label="Select or drop files to queue">
+                <input type="file" id="preQueueInput" multiple hidden />
+                <input type="file" id="preQueueFolderInput" webkitdirectory directory multiple hidden />
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+                <span id="preQueueLabel">Pre-select files or drop a folder to send on connect</span>
+                <button class="mini-folder-btn" id="preQueueFolderBtn" type="button" title="Select Folder">Folder</button>
+              </div>
+              <div class="prequeue-chips" id="preQueueList"></div>
+            </div>
+
+            <div class="qr-card">
+              <div class="qr-frame" id="qrContainer">
+                <div class="qr-placeholder">QR loading…</div>
+              </div>
+              <span class="qr-caption" id="qrCaption">Scan to join room</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- JOIN / RECEIVE VIEW -->
+        <div class="mode-view" id="joinView">
+          <form class="join-form" id="joinForm" autocomplete="off">
+            <div class="field-label">Enter Sender's Room Code or Paste Share Link</div>
+            <div class="join-input-row">
+              <input
+                type="text"
+                id="joinCodeInput"
+                class="code-input"
+                maxlength="120"
+                placeholder="ABC123 or link"
+                spellcheck="false"
+                aria-label="Sender Room Code or Link"
+              />
+              <button class="btn btn-primary btn-lg" id="connectBtn" type="submit">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+                Connect
+              </button>
+            </div>
+            <p class="helper-text" id="joinHelperText">
+              You can paste either the 6-character code <em>or</em> the full share link. Works across Wi-Fi, cities, and 4G/5G.
+            </p>
+            <div class="error-banner" id="joinError" hidden></div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Live Room Workspace (Shown when connected) -->
+      <section class="workspace" id="workspacePanel" hidden>
+        <!-- Live Connection Bar -->
+        <div class="card conn-bar">
+          <div class="conn-left">
+            <div class="conn-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+            </div>
+            <div>
+              <div class="conn-title">
+                Connected · Room <span class="mono accent" id="activeRoomLabel">------</span>
+              </div>
+              <div class="conn-meta">
+                <span class="route-pill" id="routeBadge" data-route="detecting">Detecting route…</span>
+                <span class="turbo-pill mono" id="turboBadge" data-turbo="off">1× Lane</span>
+                <span class="latency-pill mono" id="latencyBadge">-- ms</span>
+                <span class="meta-sep">•</span>
+                <span id="peerProtoInfo">E2E WebRTC</span>
+                <span class="meta-sep" id="wakeSep" hidden>•</span>
+                <span id="wakeBadge" hidden>Screen Awake</span>
+              </div>
+            </div>
+          </div>
+          <div class="conn-right">
+            <button class="btn btn-secondary btn-sm" id="workspaceCopyLinkBtn" type="button" title="Copy room link">Copy Link</button>
+            <button class="btn btn-danger-soft btn-sm" id="disconnectBtn" type="button">Disconnect</button>
+          </div>
+        </div>
+
+        <!-- Telemetry Strip -->
+        <div class="telemetry-grid">
+          <div class="stat-card">
+            <span class="stat-label">Live Speed</span>
+            <span class="stat-value mono accent" id="statSpeed">0.0 MB/s</span>
+            <span class="stat-sub mono" id="statSpeedBits">0.0 Mbps</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Peak Speed</span>
+            <span class="stat-value mono" id="statPeak">0.0 MB/s</span>
+            <span class="stat-sub mono" id="statPeakBits">0.0 Mbps</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Total Shared</span>
+            <span class="stat-value mono" id="statTotal">0 B</span>
+            <span class="stat-sub mono" id="statLaneInfo">Ready</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">ETA</span>
+            <span class="stat-value mono" id="statEta">--</span>
+            <span class="stat-sub mono" id="statModeInfo">Raw WebRTC</span>
+          </div>
+        </div>
+
+        <!-- Overall Queue Progress Bar (shown when 2+ active/pending files) -->
+        <div class="card overall-bar" id="overallProgressCard" hidden>
+          <div class="overall-top">
+            <span id="overallLabel">Overall Progress</span>
+            <span class="mono" id="overallPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-bar" id="overallProgressFill"></div>
+          </div>
+        </div>
+
+        <!-- Main Dropzone -->
+        <div class="card dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop files or folders here">
+          <input type="file" id="fileInput" multiple hidden />
+          <input type="file" id="folderInput" webkitdirectory directory multiple hidden />
+          <div class="dropzone-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+          </div>
+          <div class="dropzone-title">Drop files or folders to beam at full speed</div>
+          <div class="dropzone-sub">or choose below · multiple files supported · both devices can send</div>
+          <div class="dropzone-actions" onclick="event.stopPropagation()">
+            <button class="btn btn-primary" id="pickFilesBtn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
+              Choose Files
+            </button>
+            <button class="btn btn-secondary" id="pickFolderBtn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              Send Folder
+            </button>
+            <label class="toggle-chip" title="Automatically receive files into browser memory without clicking Accept (best for files under 500 MB)">
+              <input type="checkbox" id="autoAcceptQuick" />
+              <span>Auto-accept small files</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Two-column lower workspace: Transfers + Instant Text/Link Share -->
+        <div class="workspace-split">
+          <!-- Transfer Queue -->
+          <div class="card queue-card">
+            <div class="queue-header">
+              <div class="queue-title">
+                Transfers
+                <span class="count-pill" id="transferCount">0</span>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="clearDoneBtn" type="button" hidden>Clear completed</button>
+            </div>
+            <div class="queue-empty" id="queueEmpty">
+              No files transferred yet. Drop a file or folder above, or wait for your peer to send one.
+            </div>
+            <div class="transfer-list" id="transferList"></div>
+          </div>
+
+          <!-- Quick Encrypted Text / Link Share -->
+          <div class="card note-card">
+            <div class="queue-header">
+              <div class="queue-title">
+                Quick Text &amp; Links
+                <span class="count-pill" id="noteCount">0</span>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="clearNotesBtn" type="button" hidden>Clear</button>
+            </div>
+            <form class="note-form" id="noteForm" autocomplete="off">
+              <textarea id="noteInput" class="note-input" rows="2" placeholder="Send a link, OTP, password, or note directly (E2E)…" maxlength="8000"></textarea>
+              <button class="btn btn-primary btn-sm" type="submit">Send</button>
+            </form>
+            <div class="note-list" id="noteList">
+              <div class="queue-empty note-empty" id="noteEmpty">Share notes or links privately without saving to any server.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Compact Features Strip -->
+      <section class="features-strip" id="featuresStrip">
+        <div class="feature-item">
+          <div class="feature-icon">⚡</div>
+          <div>
+            <strong>Line-Rate Streaming</strong>
+            <p>Raw binary WebRTC with adaptive 4 MB backpressure &amp; live RTT ping.</p>
+          </div>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">📁</div>
+          <div>
+            <strong>Files, Folders &amp; Notes</strong>
+            <p>Drop entire folders recursively or send encrypted text/links instantly.</p>
+          </div>
+        </div>
+        <div class="feature-item">
+          <div class="feature-icon">💾</div>
+          <div>
+            <strong>100 GB+ Disk Mode</strong>
+            <p>Streams directly to your drive on Chrome/Edge without filling up RAM.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span><strong>SwiftDrop</strong> — Pure P2P WebRTC file transfer</span>
+      <span class="footer-sep">·</span>
+      <span>Files &amp; notes never touch any server</span>
+    </footer>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-header">
+        <h2 id="settingsTitle">Network, Link &amp; Speed Settings</h2>
+        <button class="icon-btn" data-close-modal="settingsModal" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-group">
+          <label class="field-label" for="publicBaseUrlInput">Public Share Link Base URL (Optional)</label>
+          <input type="url" id="publicBaseUrlInput" class="text-input" placeholder="https://your-swiftdrop.netlify.app" />
+          <p class="setting-hint">
+            If you've hosted SwiftDrop online, paste its URL here. Share Links &amp; QR codes will always use it (even while testing on localhost).
+          </p>
+        </div>
+
+        <div class="setting-divider"></div>
+
+        <div class="setting-group">
+          <label class="field-label" for="chunkSizeSelect">Transfer Chunk Size</label>
+          <select id="chunkSizeSelect" class="select-input">
+            <option value="65536">64 KB — Best Compatibility (Recommended)</option>
+            <option value="131072">128 KB — High Speed Desktop</option>
+            <option value="262144">256 KB — Ultra Speed (auto-clamped to peer limit)</option>
+          </select>
+          <p class="setting-hint">Automatically negotiates the safe maximum with the connected device.</p>
+        </div>
+
+        <div class="setting-group">
+          <label class="toggle-row">
+            <span>
+              <strong>Turbo Mode (4× Parallel Lanes)</strong>
+              <small>Splits large files across 4 simultaneous WebRTC channels (32 MB pipe) to maximize long-distance &amp; high-bandwidth speed.</small>
+            </span>
+            <input type="checkbox" id="turboModeToggle" checked />
+          </label>
+        </div>
+
+        <div class="setting-group">
+          <label class="toggle-row">
+            <span>
+              <strong>Prefer Direct-to-Disk Saving</strong>
+              <small>Uses File System Access API on Chrome/Edge for huge 10 GB–100 GB+ files.</small>
+            </span>
+            <input type="checkbox" id="preferDiskToggle" checked />
+          </label>
+        </div>
+
+        <div class="setting-group">
+          <label class="toggle-row">
+            <span>
+              <strong>Auto-accept incoming files</strong>
+              <small>Saves straight into memory without prompt (turn OFF for 1 GB+ files).</small>
+            </span>
+            <input type="checkbox" id="autoAcceptSetting" />
+          </label>
+        </div>
+
+        <div class="setting-group">
+          <label class="toggle-row">
+            <span>
+              <strong>Completion Sound Chime</strong>
+              <small>Plays a subtle tone when a file finishes sending or receiving.</small>
+            </span>
+            <input type="checkbox" id="soundSettingToggle" checked />
+          </label>
+        </div>
+
+        <div class="setting-divider"></div>
+
+        <div class="setting-group">
+          <div class="field-label">Custom TURN Server (Optional — for strict 4G/5G/NAT)</div>
+          <p class="setting-hint">
+            Leave blank for normal Direct P2P. If two mobile networks fail to connect, add a free TURN server (e.g. from <strong>metered.ca</strong>).
+          </p>
+          <input type="text" id="turnUrlInput" class="text-input" placeholder="turn:a.relay.metered.ca:80" />
+          <div class="two-col">
+            <input type="text" id="turnUserInput" class="text-input" placeholder="TURN username" />
+            <input type="password" id="turnPassInput" class="text-input" placeholder="TURN credential" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="resetSettingsBtn" type="button">Reset Defaults</button>
+        <button class="btn btn-primary" id="saveSettingsBtn" type="button">Save &amp; Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Public Link & Free Hosting Guide Modal -->
+  <div class="modal-backdrop" id="helpModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+      <div class="modal-header">
+        <h2 id="helpTitle">Make Your Public Link Live (Free)</h2>
+        <button class="icon-btn" data-close-modal="helpModal" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body guide-body">
+        <p>Your local address (<code>127.0.0.1</code>) only opens on this PC. Get a real <strong>public HTTPS link</strong> for free in seconds:</p>
+
+        <div class="guide-step">
+          <span class="step-num">1</span>
+          <div>
+            <strong>Netlify Drop (Fastest — 15 sec, No Account Needed)</strong>
+            <p>Open <a href="https://app.netlify.com/drop" target="_blank" rel="noopener noreferrer">app.netlify.com/drop</a> and drag-and-drop this folder. Instant public <code>https://</code> link!</p>
+          </div>
+        </div>
+
+        <div class="guide-step">
+          <span class="step-num">2</span>
+          <div>
+            <strong>GitHub Pages / Cloudflare Pages (Free Forever)</strong>
+            <p>Upload <code>index.html</code>, <code>style.css</code>, <code>app.js</code> to a repo and enable Pages — permanent custom link.</p>
+          </div>
+        </div>
+
+        <div class="guide-step">
+          <span class="step-num">3</span>
+          <div>
+            <strong>Instant Tunnel from Your PC (Zero Hosting)</strong>
+            <p>Run Cloudflare's free tunnel command while this local server is running:</p>
+            <div class="cmd-row">
+              <code id="tunnelCmd">npx cloudflared tunnel --url http://127.0.0.1:8080</code>
+              <button class="btn btn-secondary btn-sm" id="copyTunnelCmdBtn" type="button">Copy</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="guide-step guide-step-set">
+          <span class="step-num">✓</span>
+          <div style="width:100%">
+            <strong>Already have a public URL?</strong>
+            <p>Paste it here to immediately switch your Share Link &amp; QR code:</p>
+            <div class="cmd-row">
+              <input type="url" id="quickBaseUrlInput" class="text-input" placeholder="https://your-site.netlify.app" />
+              <button class="btn btn-primary btn-sm" id="applyQuickBaseUrlBtn" type="button">Apply</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="guide-tip">
+          <strong>Tip for 5 GB – 100 GB+ files:</strong> Open the public <code>https://</code> link in Chrome or Edge and click <em>Save to Disk</em> so data streams straight to storage instead of RAM.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close-modal="helpModal" type="button">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <!-- External Libraries (CDN) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
