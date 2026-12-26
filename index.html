@@ -498,6 +498,24 @@
             <input type="password" id="turnPassInput" class="text-input" placeholder="TURN credential" />
           </div>
           <textarea id="turnJsonInput" class="text-input turn-json-input" rows="2" placeholder='Or paste full Metered iceServers JSON here (auto-fills above)'></textarea>
+          <label class="toggle-row" style="margin-top:6px">
+            <span>
+              <strong>Force TURN Relay Mode</strong>
+              <small>Skips direct UDP and relays only over TURN (guaranteed bypass on strict firewalls; requires TURN above).</small>
+            </span>
+            <input type="checkbox" id="forceRelayToggle" />
+          </label>
+        </div>
+
+        <div class="setting-divider"></div>
+
+        <div class="setting-group">
+          <div class="diag-header">
+            <div class="field-label" style="margin:0">Network &amp; NAT Diagnostics</div>
+            <button class="btn btn-secondary btn-sm" id="runDiagBtn" type="button">Test Network &amp; NAT</button>
+          </div>
+          <p class="setting-hint">Check your signaling speed, STUN reachability, and whether your current Wi-Fi / 4G / 5G allows Direct P2P or needs TURN.</p>
+          <div class="diag-box" id="diagResultBox" hidden></div>
         </div>
       </div>
       <div class="modal-footer">
