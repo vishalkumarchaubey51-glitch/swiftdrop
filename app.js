@@ -2,22 +2,23 @@
   'use strict';
 
   /* ==========================================================================
-     SwiftDrop — High-Speed Raw-Binary WebRTC P2P File Transfer Engine (v2)
-     Light/Dark Theme · Public Link Builder · Folders · Encrypted Notes · Ping
+     SwiftDrop — High-Speed Raw-Binary WebRTC P2P File Transfer Engine (v4)
+     Adaptive 6x/4x Parallel Lanes · Auto Max Chunks · Retry · Created by Omkar Sharma
      ========================================================================== */
 
+  const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   const PEER_PREFIX = 'swiftdrop-v1-';
   const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0,O,1,I,L
-  const READ_BLOCK_SIZE = 1024 * 1024; // 1 MB single-lane disk read block
-  const TURBO_LANE_COUNT = 4; // 4 parallel ordered WebRTC DataChannels
-  const TURBO_STRIPE_SIZE = 2 * 1024 * 1024; // 2 MB contiguous stripe per lane
-  const TURBO_MIN_FILE_SIZE = 2 * 1024 * 1024; // Use turbo lanes for >= 2 MB files
+  const READ_BLOCK_SIZE = IS_MOBILE ? 1024 * 1024 : 2 * 1024 * 1024; // 1–2 MB single-lane read block
+  const TURBO_LANE_COUNT = IS_MOBILE ? 4 : 6; // 6 parallel lanes desktop / 4 mobile
+  const TURBO_STRIPE_SIZE = IS_MOBILE ? 1024 * 1024 : 2 * 1024 * 1024; // 1–2 MB contiguous stripe per lane
+  const TURBO_MIN_FILE_SIZE = 1024 * 1024; // Parallel turbo kicks in for >= 1 MB files
   const TURBO_HEADER_BYTES = 8; // uint32 offsetHi + uint32 offsetLo (supports up to ~9 PB)
-  const HIGH_WATER_MARK = 4 * 1024 * 1024; // 4 MB single-lane send buffer
-  const LANE_HIGH_WATER_MARK = 8 * 1024 * 1024; // 8 MB per turbo lane (32 MB total pipe)
-  const LOW_WATER_THRESHOLD = 1 * 1024 * 1024; // 1 MB resume threshold
-  const DISK_WRITE_FLUSH_BYTES = 2 * 1024 * 1024; // 2 MB coalesced disk writes
-  const SETTINGS_KEY = 'swiftdrop_settings_v3';
+  const HIGH_WATER_MARK = IS_MOBILE ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
+  const LANE_HIGH_WATER_MARK = IS_MOBILE ? 6 * 1024 * 1024 : 8 * 1024 * 1024; // 48 MB desktop / 24 MB mobile pipe
+  const LOW_WATER_THRESHOLD = IS_MOBILE ? 1.5 * 1024 * 1024 : 2 * 1024 * 1024; // keeps pipe saturated (no stalls)
+  const DISK_WRITE_FLUSH_BYTES = IS_MOBILE ? 2 * 1024 * 1024 : 4 * 1024 * 1024; // 4 MB coalesced disk writes
+  const SETTINGS_KEY = 'swiftdrop_settings_v4';
   const PING_INTERVAL_MS = 5000;
 
   const DEFAULT_STUN_SERVERS = [
@@ -31,7 +32,7 @@
     theme: 'light',
     sound: true,
     turboMode: true,
-    chunkSize: 65536,
+    chunkSize: 0, // 0 = Auto Max (negotiates up to 256 KB with peer)
     preferDisk: true,
     autoAccept: false,
     publicBaseUrl: '',
@@ -54,7 +55,8 @@
     mode: 'host',
     isConnected: false,
     isInitiator: false,
-    turboLanes: [], // RTCDataChannel[] for 4x parallel streaming
+    turboLanes: [], // PeerJS DataConnection[] indexed by lane
+    pendingTurboLanes: [], // Buffered early turbo lane connections before handleOpen finishes
     peerSupportsTurbo: true,
     peerMaxMessageSize: 65536,
     negotiatedChunkSize: 65536,
@@ -605,6 +607,26 @@
     return servers;
   }
 
+  function resolveChunkSize(localMax, peerMax) {
+    const safeCap = Math.max(16384, Math.min(localMax || 65536, peerMax || 65536, 262144));
+    const pref = Number(state.settings.chunkSize) || 0;
+    if (pref === 0) return safeCap; // Auto Max
+    return Math.max(16384, Math.min(pref, safeCap));
+  }
+
+  function wakePausedWaiters(t) {
+    if (!t || !Array.isArray(t.resumeResolvers) || t.resumeResolvers.length === 0) return;
+    const list = t.resumeResolvers;
+    t.resumeResolvers = [];
+    for (let i = 0; i < list.length; i++) list[i]();
+  }
+
+  function waitWhilePaused(t) {
+    if (!t.paused || t.cancelled || !state.isConnected) return Promise.resolve();
+    if (!Array.isArray(t.resumeResolvers)) t.resumeResolvers = [];
+    return new Promise((resolve) => t.resumeResolvers.push(resolve));
+  }
+
   function closeTurboLanes() {
     for (const ch of state.turboLanes) {
       try {
@@ -614,6 +636,7 @@
       }
     }
     state.turboLanes = [];
+    state.pendingTurboLanes = [];
     updateTurboBadge();
   }
 
@@ -633,10 +656,11 @@
     if (!el.turboBadge) return;
     const openCount = getOpenTurboLanes().length;
     const active = state.settings.turboMode && state.peerSupportsTurbo && openCount >= 2;
+    const laneMb = Math.round(LANE_HIGH_WATER_MARK / (1024 * 1024));
     el.turboBadge.dataset.turbo = active ? 'on' : 'off';
     el.turboBadge.textContent = active ? `${openCount}× Turbo` : '1× Lane';
     if (el.statLaneInfo) {
-      el.statLaneInfo.textContent = active ? `${openCount} lanes · ${openCount * 8} MB pipe` : 'Single lane';
+      el.statLaneInfo.textContent = active ? `${openCount} lanes · ${openCount * laneMb} MB pipe` : 'Single lane';
     }
     if (el.statModeInfo) {
       el.statModeInfo.textContent = active ? 'Parallel WebRTC' : 'Raw WebRTC';
@@ -644,7 +668,15 @@
   }
 
   function attachTurboLaneConn(laneConn, laneIdx) {
-    if (!laneConn || state.turboLanes.includes(laneConn)) return;
+    if (!laneConn) return;
+    if (state.turboLanes.includes(laneConn)) return;
+    // Deduplicate by lane index if re-offered
+    const existingAtIdx = state.turboLanes.find((c) => c._sdLaneIdx === laneIdx);
+    if (existingAtIdx) {
+      try { existingAtIdx.close(); } catch { /* ignore */ }
+      state.turboLanes = state.turboLanes.filter((c) => c !== existingAtIdx);
+    }
+    laneConn._sdLaneIdx = laneIdx;
     state.turboLanes.push(laneConn);
 
     const bindRaw = () => {
@@ -751,16 +783,14 @@
     peer.on('connection', (conn) => {
       // Accept auxiliary parallel turbo lanes belonging to the active session
       if (conn.metadata && conn.metadata.kind === 'turbo-lane') {
+        const laneIdx = Number.isFinite(Number(conn.metadata.lane))
+          ? Number(conn.metadata.lane)
+          : state.turboLanes.length;
         if (state.isConnected) {
-          attachTurboLaneConn(conn, Number(conn.metadata.lane) || state.turboLanes.length);
+          attachTurboLaneConn(conn, laneIdx);
         } else {
-          setTimeout(() => {
-            if (state.isConnected) {
-              attachTurboLaneConn(conn, Number(conn.metadata.lane) || state.turboLanes.length);
-            } else {
-              try { conn.close(); } catch { /* ignore */ }
-            }
-          }, 500);
+          // Buffer early lanes until main connection finishes handleOpen
+          state.pendingTurboLanes.push({ conn, laneIdx });
         }
         return;
       }
@@ -898,7 +928,16 @@
         conn.dataChannel.bufferedAmountLowThreshold = LOW_WATER_THRESHOLD;
       }
 
-      // Joiner opens 4 parallel PeerJS DataConnections (full automatic SDP/ICE)
+      // Flush any turbo lanes that arrived slightly before main handleOpen
+      if (!isInitiator && state.pendingTurboLanes.length > 0) {
+        const buffered = state.pendingTurboLanes;
+        state.pendingTurboLanes = [];
+        for (const item of buffered) {
+          attachTurboLaneConn(item.conn, item.laneIdx);
+        }
+      }
+
+      // Joiner opens parallel PeerJS DataConnections (full automatic SDP/ICE)
       if (isInitiator) {
         openInitiatorTurboLanes(roomCode);
       }
@@ -906,13 +945,14 @@
       if (onOpenedCb) onOpenedCb();
 
       const localMax = getLocalMaxMessageSize(conn);
-      state.negotiatedChunkSize = Math.min(state.settings.chunkSize, localMax);
+      state.negotiatedChunkSize = resolveChunkSize(localMax, localMax);
       el.peerProtoInfo.textContent = `E2E WebRTC · ${Math.round(state.negotiatedChunkSize / 1024)} KB chunks`;
       sendControl({
         type: 'hello',
         maxMessageSize: localMax,
         preferredChunk: state.settings.chunkSize,
         turbo: true,
+        lanes: TURBO_LANE_COUNT,
         diskMode: hasDiskStreamAPI && state.settings.preferDisk
       });
 
@@ -972,9 +1012,21 @@
     stopStatsLoop();
 
     for (const t of state.transfers.values()) {
-      if (t.status === 'transferring' || t.status === 'awaiting-accept' || t.status === 'queued') {
+      if (t.endFallbackTimer) {
+        clearTimeout(t.endFallbackTimer);
+        t.endFallbackTimer = null;
+      }
+      if (t.status === 'transferring' || t.status === 'awaiting-accept' || t.status === 'queued' || t.status === 'paused') {
+        t.cancelled = true;
         t.status = 'error';
         t.note = 'Disconnected';
+        wakePausedWaiters(t);
+        if (t.acceptResolver) {
+          t.acceptResolver(false);
+          t.acceptResolver = null;
+        }
+        t.turboLaneBuffers?.clear();
+        t.turboMemChunks = [];
         closeWritableSafely(t, true);
         renderTransferItem(t);
       }
@@ -1203,7 +1255,7 @@
         const localMax = getLocalMaxMessageSize(state.conn);
         state.peerMaxMessageSize = peerMax;
         state.peerSupportsTurbo = Boolean(msg.turbo);
-        state.negotiatedChunkSize = Math.max(16384, Math.min(state.settings.chunkSize, localMax, peerMax));
+        state.negotiatedChunkSize = resolveChunkSize(localMax, peerMax);
         el.peerProtoInfo.textContent = `E2E WebRTC · ${Math.round(state.negotiatedChunkSize / 1024)} KB chunks`;
         updateTurboBadge();
         break;
@@ -1309,10 +1361,7 @@
           t.paused = false;
           t.status = 'transferring';
           t.note = '';
-          if (t.resumeResolver) {
-            t.resumeResolver();
-            t.resumeResolver = null;
-          }
+          wakePausedWaiters(t);
           renderTransferItem(t);
         }
         break;
@@ -1328,11 +1377,14 @@
           t.acceptResolver(false);
           t.acceptResolver = null;
         }
-        if (t.resumeResolver) {
-          t.resumeResolver();
-          t.resumeResolver = null;
+        wakePausedWaiters(t);
+        if (t.endFallbackTimer) {
+          clearTimeout(t.endFallbackTimer);
+          t.endFallbackTimer = null;
         }
         if (state.activeRecvId === t.id) state.activeRecvId = null;
+        t.turboLaneBuffers?.clear();
+        t.turboMemChunks = [];
         closeWritableSafely(t, true);
         t.memoryChunks = [];
         renderTransferItem(t);
@@ -1434,7 +1486,7 @@
         cancelled: false,
         accepted: false,
         acceptResolver: null,
-        resumeResolver: null,
+        resumeResolvers: [],
         note: ''
       };
       state.transfers.set(id, t);
@@ -1552,22 +1604,32 @@
     if (!dc) throw new Error('Data channel unavailable');
 
     let offset = 0;
+    let nextReadPromise =
+      t.size > 0
+        ? t.file.slice(0, Math.min(READ_BLOCK_SIZE, t.size)).arrayBuffer()
+        : null;
+
     while (offset < t.size) {
       if (t.cancelled || !state.isConnected) return;
       if (t.paused) {
-        await new Promise((resolve) => (t.resumeResolver = resolve));
+        await waitWhilePaused(t);
         if (t.cancelled || !state.isConnected) return;
       }
 
       const blockEnd = Math.min(offset + READ_BLOCK_SIZE, t.size);
-      const blockBuffer = await t.file.slice(offset, blockEnd).arrayBuffer();
+      const blockBuffer = await nextReadPromise;
+      // Pipeline next disk read while current block drains over WebRTC
+      nextReadPromise =
+        blockEnd < t.size
+          ? t.file.slice(blockEnd, Math.min(blockEnd + READ_BLOCK_SIZE, t.size)).arrayBuffer()
+          : null;
       const blockView = new Uint8Array(blockBuffer);
 
       let blockOffset = 0;
       while (blockOffset < blockView.byteLength) {
         if (t.cancelled || !state.isConnected) return;
         if (t.paused) {
-          await new Promise((resolve) => (t.resumeResolver = resolve));
+          await waitWhilePaused(t);
           if (t.cancelled || !state.isConnected) return;
         }
 
@@ -1597,7 +1659,7 @@
     let drainTries = 0;
     while (dc.readyState === 'open' && dc.bufferedAmount > 0 && drainTries < 600) {
       if (t.cancelled || !state.isConnected) return;
-      await new Promise((r) => setTimeout(r, 25));
+      await new Promise((r) => setTimeout(r, 20));
       drainTries++;
     }
   }
@@ -1607,34 +1669,49 @@
     let nextOffset = 0;
     let totalSent = 0;
 
+    const claimStripe = () => {
+      if (nextOffset >= t.size) return null;
+      const start = nextOffset;
+      const end = Math.min(start + TURBO_STRIPE_SIZE, t.size);
+      nextOffset = end;
+      return { start, end };
+    };
+
     const runLane = async (laneObj) => {
       const dc = getLaneDataChannel(laneObj);
       if (!dc) return;
-      while (nextOffset < t.size) {
+
+      // Read-ahead pipelining: start reading next stripe while pushing current stripe
+      let curStripe = claimStripe();
+      let curPromise = curStripe ? t.file.slice(curStripe.start, curStripe.end).arrayBuffer() : null;
+
+      while (curStripe) {
         if (t.cancelled || !state.isConnected) return;
         if (t.paused) {
-          await new Promise((resolve) => (t.resumeResolver = resolve));
+          await waitWhilePaused(t);
           if (t.cancelled || !state.isConnected) return;
         }
 
-        const stripeStart = nextOffset;
-        if (stripeStart >= t.size) break;
-        const stripeEnd = Math.min(stripeStart + TURBO_STRIPE_SIZE, t.size);
-        nextOffset = stripeEnd;
+        const stripeBuf = await curPromise;
+        const stripeStart = curStripe.start;
 
-        const stripeBuf = await t.file.slice(stripeStart, stripeEnd).arrayBuffer();
+        // Immediately prefetch the next stripe for zero-gap throughput
+        curStripe = claimStripe();
+        curPromise = curStripe ? t.file.slice(curStripe.start, curStripe.end).arrayBuffer() : null;
+
         const stripeView = new Uint8Array(stripeBuf);
-
         let localPos = 0;
+
         while (localPos < stripeView.byteLength) {
           if (t.cancelled || !state.isConnected) return;
           if (t.paused) {
-            await new Promise((resolve) => (t.resumeResolver = resolve));
+            await waitWhilePaused(t);
             if (t.cancelled || !state.isConnected) return;
           }
 
+          if (dc.readyState !== 'open') return;
           if (dc.bufferedAmount >= LANE_HIGH_WATER_MARK) {
-            await waitForBufferDrain(dc, 120);
+            await waitForBufferDrain(dc, 80);
             if (t.cancelled || !state.isConnected) return;
           }
 
@@ -1642,7 +1719,7 @@
           const payloadLen = end - localPos;
           const absOffset = stripeStart + localPos;
 
-          // Build framed packet: [uint32 offsetHi][uint32 offsetLo][payload...]
+          // Framed packet: [uint32 offsetHi][uint32 offsetLo][payload...]
           const frame = new ArrayBuffer(TURBO_HEADER_BYTES + payloadLen);
           const dv = new DataView(frame);
           dv.setUint32(0, Math.floor(absOffset / 0x100000000), true);
@@ -1653,6 +1730,7 @@
             dc.send(frame);
           } catch {
             await waitForBufferDrain(dc, 30);
+            if (t.cancelled || !state.isConnected || dc.readyState !== 'open') return;
             dc.send(frame);
           }
 
@@ -1675,7 +1753,7 @@
         return dc && dc.readyState === 'open' && dc.bufferedAmount > 0;
       });
       if (!anyBuffered) break;
-      await new Promise((r) => setTimeout(r, 25));
+      await new Promise((r) => setTimeout(r, 20));
       drainTries++;
     }
   }
@@ -1935,13 +2013,28 @@
       t.paused = false;
       t.status = 'transferring';
       t.note = '';
-      if (t.resumeResolver) {
-        t.resumeResolver();
-        t.resumeResolver = null;
-      }
+      wakePausedWaiters(t);
       sendControl({ type: 'file-resume', id });
     }
     renderTransferItem(t);
+  }
+
+  function retrySendTransfer(id) {
+    const t = state.transfers.get(id);
+    if (!t || t.dir !== 'send' || !t.file || !state.isConnected) return;
+    t.transferred = 0;
+    t.paused = false;
+    t.cancelled = false;
+    t.accepted = false;
+    t.acceptResolver = null;
+    t.resumeResolvers = [];
+    t.status = 'queued';
+    t.note = 'Retrying…';
+    if (!state.sendQueue.includes(id)) state.sendQueue.push(id);
+    renderTransferItem(t);
+    updateOverallProgress();
+    updateWakeLock();
+    processSendQueue();
   }
 
   function cancelTransfer(id) {
@@ -1954,10 +2047,7 @@
       t.acceptResolver(false);
       t.acceptResolver = null;
     }
-    if (t.resumeResolver) {
-      t.resumeResolver();
-      t.resumeResolver = null;
-    }
+    wakePausedWaiters(t);
     if (state.activeRecvId === id) state.activeRecvId = null;
     if (t.endFallbackTimer) {
       clearTimeout(t.endFallbackTimer);
@@ -2094,6 +2184,8 @@
       actions.push(`<button class="btn btn-danger-soft btn-sm" type="button" data-action="cancel" data-id="${t.id}">Cancel</button>`);
     } else if (t.status === 'done' && t.dir === 'recv' && t.downloadUrl) {
       actions.push(`<button class="btn btn-primary btn-sm" type="button" data-action="download" data-id="${t.id}">Download</button>`);
+    } else if ((t.status === 'error' || t.status === 'cancelled') && t.dir === 'send' && t.file && state.isConnected) {
+      actions.push(`<button class="btn btn-secondary btn-sm" type="button" data-action="retry" data-id="${t.id}">Retry</button>`);
     }
 
     const displayLabel = t.relPath && t.relPath !== t.name ? t.relPath : t.name;
@@ -2372,6 +2464,7 @@
       else if (action === 'decline') declineIncomingTransfer(id);
       else if (action === 'pause') togglePauseTransfer(id);
       else if (action === 'cancel') cancelTransfer(id);
+      else if (action === 'retry') retrySendTransfer(id);
       else if (action === 'download' && t.downloadUrl) triggerDownload(t.downloadUrl, t.name);
     });
 
@@ -2440,7 +2533,8 @@
         return;
       }
       state.settings.publicBaseUrl = cleanedUrl;
-      state.settings.chunkSize = Number(el.chunkSizeSelect.value) || 65536;
+      state.settings.chunkSize = Number(el.chunkSizeSelect.value);
+      if (!Number.isFinite(state.settings.chunkSize)) state.settings.chunkSize = 0;
       state.settings.turboMode = el.turboModeToggle.checked;
       state.settings.preferDisk = el.preferDiskToggle.checked;
       state.settings.autoAccept = el.autoAcceptSetting.checked;
@@ -2457,7 +2551,7 @@
 
       if (state.isConnected) {
         const localMax = getLocalMaxMessageSize(state.conn);
-        state.negotiatedChunkSize = Math.min(state.settings.chunkSize, localMax, state.peerMaxMessageSize);
+        state.negotiatedChunkSize = resolveChunkSize(localMax, state.peerMaxMessageSize);
         el.peerProtoInfo.textContent = `E2E WebRTC · ${Math.round(state.negotiatedChunkSize / 1024)} KB chunks`;
         toast('Settings applied!');
       } else {
