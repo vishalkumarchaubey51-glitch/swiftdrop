@@ -2,8 +2,9 @@
 <html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>SwiftDrop — High-Speed P2P File Sharing</title>
+  <meta name="author" content="Omkar Sharma" />
   <meta name="description" content="Direct device-to-device, end-to-end encrypted, high-speed file sharing for any distance. Zero server storage, unlimited file size with disk streaming." />
   <meta name="theme-color" content="#f5f8fc" id="metaThemeColor" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230284c7'/%3E%3Cpath d='M36 8L14 36h16l-2 20 22-28H34l2-20z' fill='%23ffffff'/%3E%3C/svg%3E" />
@@ -125,11 +126,11 @@
         <div class="mode-tabs" role="tablist" aria-label="Transfer Mode">
           <button class="mode-tab active" role="tab" aria-selected="true" data-mode="host" id="tabHost" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            Send / Create Room
+            <span>Send<span class="hide-xs"> / Create Room</span></span>
           </button>
           <button class="mode-tab" role="tab" aria-selected="false" data-mode="join" id="tabJoin" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            Receive / Join Room
+            <span>Receive<span class="hide-xs"> / Join Room</span></span>
           </button>
         </div>
 
@@ -398,6 +399,8 @@
       <span><strong>SwiftDrop</strong> — Pure P2P WebRTC file transfer</span>
       <span class="footer-sep">·</span>
       <span>Files &amp; notes never touch any server</span>
+      <span class="footer-sep">·</span>
+      <span class="creator-credit">Created by <strong>Omkar Sharma</strong></span>
     </footer>
   </div>
 
@@ -424,7 +427,8 @@
         <div class="setting-group">
           <label class="field-label" for="chunkSizeSelect">Transfer Chunk Size</label>
           <select id="chunkSizeSelect" class="select-input">
-            <option value="65536">64 KB — Best Compatibility (Recommended)</option>
+            <option value="0">Auto Max (Recommended — up to 256 KB)</option>
+            <option value="65536">64 KB — Maximum Compatibility</option>
             <option value="131072">128 KB — High Speed Desktop</option>
             <option value="262144">256 KB — Ultra Speed (auto-clamped to peer limit)</option>
           </select>
@@ -434,8 +438,8 @@
         <div class="setting-group">
           <label class="toggle-row">
             <span>
-              <strong>Turbo Mode (4× Parallel Lanes)</strong>
-              <small>Splits large files across 4 simultaneous WebRTC channels (32 MB pipe) to maximize long-distance &amp; high-bandwidth speed.</small>
+              <strong>Turbo Mode (Adaptive Parallel Lanes)</strong>
+              <small>Splits files across up to 6 simultaneous WebRTC channels (48 MB desktop / 24 MB mobile pipe) for maximum speed.</small>
             </span>
             <input type="checkbox" id="turboModeToggle" checked />
           </label>
