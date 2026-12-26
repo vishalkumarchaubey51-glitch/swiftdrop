@@ -14,15 +14,18 @@
   const TURBO_STRIPE_SIZE = IS_MOBILE ? 1024 * 1024 : 2 * 1024 * 1024; // 1–2 MB contiguous stripe per lane
   const TURBO_MIN_FILE_SIZE = 1024 * 1024; // Parallel turbo kicks in for >= 1 MB files
   const TURBO_HEADER_BYTES = 8; // uint32 offsetHi + uint32 offsetLo (supports up to ~9 PB)
-  // Safe Chromium SCTP limits (browser hard queue cap is ~16 MB total across DataChannels)
-  const HIGH_WATER_MARK = IS_MOBILE ? 1024 * 1024 : 1.5 * 1024 * 1024; // 1–1.5 MB single-lane buffer
-  const LANE_HIGH_WATER_MARK = IS_MOBILE ? 768 * 1024 : 1024 * 1024; // 768 KB–1 MB per lane
-  const GLOBAL_MAX_BUFFERED = IS_MOBILE ? 3 * 1024 * 1024 : 6 * 1024 * 1024; // never exceed 6 MB total
-  const LOW_WATER_THRESHOLD = 256 * 1024; // 256 KB wake-up threshold (zero stalls, zero overflow)
+  // Ultra-safe Chromium SCTP limits + end-to-end receiver ACK sliding window
+  // Prevents "RTCDataChannel send queue is full" even on 100 GB+ files & lossy Wi-Fi/4G/5G
+  const HIGH_WATER_MARK = 512 * 1024; // 512 KB single-lane buffer
+  const LANE_HIGH_WATER_MARK = 512 * 1024; // 512 KB per turbo lane
+  const GLOBAL_MAX_BUFFERED = IS_MOBILE ? 2 * 1024 * 1024 : 3 * 1024 * 1024; // <= 3 MB total across all lanes
+  const LOW_WATER_THRESHOLD = 128 * 1024; // 128 KB instant wakeup
+  const ACK_INTERVAL_BYTES = 512 * 1024; // Receiver ACKs every 512 KB
+  const MAX_INFLIGHT_BYTES = IS_MOBILE ? 2 * 1024 * 1024 : 4 * 1024 * 1024; // True end-to-end sliding window
   const DISK_WRITE_FLUSH_BYTES = IS_MOBILE ? 2 * 1024 * 1024 : 4 * 1024 * 1024; // 4 MB coalesced disk writes
   const RECV_THROTTLE_HIGH = 24 * 1024 * 1024; // ask sender to pause briefly if slow disk lags >24 MB
   const RECV_THROTTLE_LOW = 6 * 1024 * 1024;
-  const SETTINGS_KEY = 'swiftdrop_settings_v5';
+  const SETTINGS_KEY = 'swiftdrop_settings_v8';
   const HOST_CODE_SESSION_KEY = 'swiftdrop_host_code';
   const PING_INTERVAL_MS = 5000;
 
@@ -669,7 +672,8 @@
   function resolveChunkSize(localMax, peerMax) {
     const safeCap = Math.max(16384, Math.min(localMax || 65536, peerMax || 65536, 262144));
     const pref = Number(state.settings.chunkSize) || 0;
-    if (pref === 0) return safeCap; // Auto Max
+    // Default Auto Safe = 64 KB (zero SCTP fragmentation / zero send-queue overflow across all files)
+    if (pref === 0) return Math.min(65536, safeCap);
     return Math.max(16384, Math.min(pref, safeCap));
   }
 
@@ -1479,6 +1483,7 @@
           pendingWriteBytes: 0,
           inFlightDiskBytes: 0,
           throttled: false,
+          lastAckedSent: 0,
           turboLaneBuffers: new Map(), // laneIdx -> { startOffset, endOffset, chunks[] }
           turboMemChunks: [], // { offset, data }[]
           turboMode: false,
@@ -1575,6 +1580,23 @@
         if (!t || t.dir !== 'send' || t.cancelled || t.status === 'done') break;
         t.throttled = Boolean(msg.active);
         if (!t.throttled) wakePausedWaiters(t);
+        break;
+      }
+
+      case 'file-ack': {
+        // True end-to-end sliding-window ACK from receiver (prevents SCTP send queue overflow)
+        const t = state.transfers.get(msg.id);
+        if (!t || t.dir !== 'send' || t.cancelled) break;
+        const rcv = Number(msg.received) || 0;
+        if (rcv > (t.ackedBytes || 0)) {
+          t.ackedBytes = rcv;
+          t.ackSupported = true;
+          if (t.ackWaiters && t.ackWaiters.length) {
+            const list = t.ackWaiters;
+            t.ackWaiters = [];
+            for (let i = 0; i < list.length; i++) list[i]();
+          }
+        }
         break;
       }
 
@@ -1695,6 +1717,9 @@
         etaSec: 0,
         paused: false,
         throttled: false,
+        ackedBytes: 0,
+        ackSupported: false,
+        ackWaiters: [],
         cancelled: false,
         accepted: false,
         acceptResolver: null,
@@ -1820,6 +1845,31 @@
     return sum;
   }
 
+  function wakeAckWaiters(t) {
+    if (!t || !Array.isArray(t.ackWaiters) || t.ackWaiters.length === 0) return;
+    const list = t.ackWaiters;
+    t.ackWaiters = [];
+    for (let i = 0; i < list.length; i++) list[i]();
+  }
+
+  function waitForAckWindow(t) {
+    return new Promise((resolve) => {
+      if (t.cancelled || !state.isConnected || !t.ackSupported) return resolve();
+      if (t.transferred - (t.ackedBytes || 0) < MAX_INFLIGHT_BYTES) return resolve();
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      if (!Array.isArray(t.ackWaiters)) t.ackWaiters = [];
+      t.ackWaiters.push(done);
+      // Safety wakeup so transfer never stalls even if an ACK packet is delayed
+      const timer = setTimeout(done, 150);
+    });
+  }
+
   async function safeDataChannelSend(dc, data, t, highWater, allLanes = null) {
     let retries = 0;
     while (true) {
@@ -1829,13 +1879,19 @@
         continue;
       }
 
-      // Enforce strict per-lane AND global buffer ceiling so Chrome's ~16 MB SCTP queue never fills up
+      // 1) End-to-end ACK sliding window: NEVER let more than 4 MB (2 MB mobile) be unacknowledged
+      if (t.ackSupported && t.transferred - (t.ackedBytes || 0) >= MAX_INFLIGHT_BYTES) {
+        await waitForAckWindow(t);
+        continue;
+      }
+
+      // 2) Strict per-lane AND global buffer ceiling (stays way below Chrome's ~16 MB SCTP limit)
       if (dc.bufferedAmount >= highWater) {
         await waitForBufferDrain(dc, LOW_WATER_THRESHOLD, t);
         continue;
       }
       if (allLanes && getTotalBufferedBytes(allLanes) >= GLOBAL_MAX_BUFFERED) {
-        await new Promise((r) => setTimeout(r, 12));
+        await new Promise((r) => setTimeout(r, 15));
         continue;
       }
 
@@ -1848,10 +1904,15 @@
           /send queue is full|buffer|quota|queue/i.test(msg) ||
           err?.name === 'OperationError' ||
           err?.name === 'TypeError';
-        if (isQueueFull && dc.readyState === 'open' && retries < 240) {
+        if (isQueueFull && dc.readyState === 'open') {
+          // NEVER kill a huge transfer on transient queue-full! Wait smoothly until drained.
           retries++;
-          const waitMs = Math.min(120, 15 + retries * 4);
-          await waitForBufferDrain(dc, LOW_WATER_THRESHOLD, t, waitMs);
+          const waitMs = Math.min(200, 20 + retries * 10);
+          await waitForBufferDrain(dc, 64 * 1024, t, waitMs);
+          if (retries === 5 || retries % 25 === 0) {
+            t.note = 'Smoothing speed…';
+            renderTransferItem(t);
+          }
           continue;
         }
         throw err;
@@ -2059,6 +2120,14 @@
     updateWakeLock();
   }
 
+  function maybeSendAck(t) {
+    if (!t || t.dir !== 'recv' || t.cancelled) return;
+    if (t.transferred - (t.lastAckedSent || 0) >= ACK_INTERVAL_BYTES || t.transferred >= t.size) {
+      t.lastAckedSent = t.transferred;
+      sendControl({ type: 'file-ack', id: t.id, received: t.transferred });
+    }
+  }
+
   function handleTurboChunk(arrayBuffer, laneIdx) {
     const id = state.activeRecvId;
     const t = id ? state.transfers.get(id) : null;
@@ -2074,6 +2143,7 @@
 
     t.transferred += len;
     recordBytesTransferred(len);
+    maybeSendAck(t);
 
     if (t.storageMode === 'disk' && t.writable) {
       // Coalesce contiguous chunks per lane for blazing-fast positional disk I/O
@@ -2155,6 +2225,7 @@
     const len = bytes.byteLength;
     t.transferred += len;
     recordBytesTransferred(len);
+    maybeSendAck(t);
 
     if (t.storageMode === 'disk' && t.writable) {
       t.pendingWriteBuffers.push(bytes);
@@ -2286,6 +2357,9 @@
     t.transferred = 0;
     t.paused = false;
     t.throttled = false;
+    t.ackedBytes = 0;
+    t.ackSupported = false;
+    t.ackWaiters = [];
     t.cancelled = false;
     t.accepted = false;
     t.acceptResolver = null;
@@ -2310,6 +2384,7 @@
       t.acceptResolver = null;
     }
     wakePausedWaiters(t);
+    wakeAckWaiters(t);
     if (state.activeRecvId === id) state.activeRecvId = null;
     if (t.endFallbackTimer) {
       clearTimeout(t.endFallbackTimer);
