@@ -14,10 +14,14 @@
   const TURBO_STRIPE_SIZE = IS_MOBILE ? 1024 * 1024 : 2 * 1024 * 1024; // 1–2 MB contiguous stripe per lane
   const TURBO_MIN_FILE_SIZE = 1024 * 1024; // Parallel turbo kicks in for >= 1 MB files
   const TURBO_HEADER_BYTES = 8; // uint32 offsetHi + uint32 offsetLo (supports up to ~9 PB)
-  const HIGH_WATER_MARK = IS_MOBILE ? 4 * 1024 * 1024 : 8 * 1024 * 1024;
-  const LANE_HIGH_WATER_MARK = IS_MOBILE ? 6 * 1024 * 1024 : 8 * 1024 * 1024; // 48 MB desktop / 24 MB mobile pipe
-  const LOW_WATER_THRESHOLD = IS_MOBILE ? 1.5 * 1024 * 1024 : 2 * 1024 * 1024; // keeps pipe saturated (no stalls)
+  // Safe Chromium SCTP limits (browser hard queue cap is ~16 MB total across DataChannels)
+  const HIGH_WATER_MARK = IS_MOBILE ? 1024 * 1024 : 1.5 * 1024 * 1024; // 1–1.5 MB single-lane buffer
+  const LANE_HIGH_WATER_MARK = IS_MOBILE ? 768 * 1024 : 1024 * 1024; // 768 KB–1 MB per lane
+  const GLOBAL_MAX_BUFFERED = IS_MOBILE ? 3 * 1024 * 1024 : 6 * 1024 * 1024; // never exceed 6 MB total
+  const LOW_WATER_THRESHOLD = 256 * 1024; // 256 KB wake-up threshold (zero stalls, zero overflow)
   const DISK_WRITE_FLUSH_BYTES = IS_MOBILE ? 2 * 1024 * 1024 : 4 * 1024 * 1024; // 4 MB coalesced disk writes
+  const RECV_THROTTLE_HIGH = 24 * 1024 * 1024; // ask sender to pause briefly if slow disk lags >24 MB
+  const RECV_THROTTLE_LOW = 6 * 1024 * 1024;
   const SETTINGS_KEY = 'swiftdrop_settings_v5';
   const HOST_CODE_SESSION_KEY = 'swiftdrop_host_code';
   const PING_INTERVAL_MS = 5000;
@@ -677,7 +681,7 @@
   }
 
   function waitWhilePaused(t) {
-    if (!t.paused || t.cancelled || !state.isConnected) return Promise.resolve();
+    if ((!t.paused && !t.throttled) || t.cancelled || !state.isConnected) return Promise.resolve();
     if (!Array.isArray(t.resumeResolvers)) t.resumeResolvers = [];
     return new Promise((resolve) => t.resumeResolvers.push(resolve));
   }
@@ -711,11 +715,10 @@
     if (!el.turboBadge) return;
     const openCount = getOpenTurboLanes().length;
     const active = state.settings.turboMode && state.peerSupportsTurbo && openCount >= 2;
-    const laneMb = Math.round(LANE_HIGH_WATER_MARK / (1024 * 1024));
     el.turboBadge.dataset.turbo = active ? 'on' : 'off';
     el.turboBadge.textContent = active ? `${openCount}× Turbo` : '1× Lane';
     if (el.statLaneInfo) {
-      el.statLaneInfo.textContent = active ? `${openCount} lanes · ${openCount * laneMb} MB pipe` : 'Single lane';
+      el.statLaneInfo.textContent = active ? `${openCount} lanes · safe stream` : 'Single lane';
     }
     if (el.statModeInfo) {
       el.statModeInfo.textContent = active ? 'Parallel WebRTC' : 'Raw WebRTC';
@@ -1474,6 +1477,8 @@
           writable: null,
           pendingWriteBuffers: [],
           pendingWriteBytes: 0,
+          inFlightDiskBytes: 0,
+          throttled: false,
           turboLaneBuffers: new Map(), // laneIdx -> { startOffset, endOffset, chunks[] }
           turboMemChunks: [], // { offset, data }[]
           turboMode: false,
@@ -1561,6 +1566,15 @@
           wakePausedWaiters(t);
           renderTransferItem(t);
         }
+        break;
+      }
+
+      case 'file-throttle': {
+        // Automatic backpressure from receiver's slow HDD/SSD during huge 10 GB–100 GB+ transfers
+        const t = state.transfers.get(msg.id);
+        if (!t || t.dir !== 'send' || t.cancelled || t.status === 'done') break;
+        t.throttled = Boolean(msg.active);
+        if (!t.throttled) wakePausedWaiters(t);
         break;
       }
 
@@ -1680,6 +1694,7 @@
         speedBps: 0,
         etaSec: 0,
         paused: false,
+        throttled: false,
         cancelled: false,
         accepted: false,
         acceptResolver: null,
@@ -1796,6 +1811,54 @@
     }
   }
 
+  function getTotalBufferedBytes(lanes) {
+    let sum = 0;
+    for (let i = 0; i < lanes.length; i++) {
+      const dc = getLaneDataChannel(lanes[i]);
+      if (dc && dc.readyState === 'open') sum += dc.bufferedAmount;
+    }
+    return sum;
+  }
+
+  async function safeDataChannelSend(dc, data, t, highWater, allLanes = null) {
+    let retries = 0;
+    while (true) {
+      if (t.cancelled || !state.isConnected || !dc || dc.readyState !== 'open') return false;
+      if (t.paused || t.throttled) {
+        await waitWhilePaused(t);
+        continue;
+      }
+
+      // Enforce strict per-lane AND global buffer ceiling so Chrome's ~16 MB SCTP queue never fills up
+      if (dc.bufferedAmount >= highWater) {
+        await waitForBufferDrain(dc, LOW_WATER_THRESHOLD, t);
+        continue;
+      }
+      if (allLanes && getTotalBufferedBytes(allLanes) >= GLOBAL_MAX_BUFFERED) {
+        await new Promise((r) => setTimeout(r, 12));
+        continue;
+      }
+
+      try {
+        dc.send(data);
+        return true;
+      } catch (err) {
+        const msg = String(err?.message || err || '');
+        const isQueueFull =
+          /send queue is full|buffer|quota|queue/i.test(msg) ||
+          err?.name === 'OperationError' ||
+          err?.name === 'TypeError';
+        if (isQueueFull && dc.readyState === 'open' && retries < 240) {
+          retries++;
+          const waitMs = Math.min(120, 15 + retries * 4);
+          await waitForBufferDrain(dc, LOW_WATER_THRESHOLD, t, waitMs);
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
   async function sendFileSingleLane(t, chunkSize) {
     const dc = state.conn?.dataChannel;
     if (!dc) throw new Error('Data channel unavailable');
@@ -1808,14 +1871,13 @@
 
     while (offset < t.size) {
       if (t.cancelled || !state.isConnected) return;
-      if (t.paused) {
+      if (t.paused || t.throttled) {
         await waitWhilePaused(t);
         if (t.cancelled || !state.isConnected) return;
       }
 
       const blockEnd = Math.min(offset + READ_BLOCK_SIZE, t.size);
       const blockBuffer = await nextReadPromise;
-      // Pipeline next disk read while current block drains over WebRTC
       nextReadPromise =
         blockEnd < t.size
           ? t.file.slice(blockEnd, Math.min(blockEnd + READ_BLOCK_SIZE, t.size)).arrayBuffer()
@@ -1825,25 +1887,11 @@
       let blockOffset = 0;
       while (blockOffset < blockView.byteLength) {
         if (t.cancelled || !state.isConnected) return;
-        if (t.paused) {
-          await waitWhilePaused(t);
-          if (t.cancelled || !state.isConnected) return;
-        }
-
-        if (dc.bufferedAmount >= HIGH_WATER_MARK) {
-          await waitForBufferDrain(dc);
-          if (t.cancelled || !state.isConnected) return;
-        }
-
         const end = Math.min(blockOffset + chunkSize, blockView.byteLength);
         const slice = blockView.subarray(blockOffset, end);
 
-        try {
-          dc.send(slice);
-        } catch {
-          await waitForBufferDrain(dc, 30);
-          dc.send(slice);
-        }
+        const ok = await safeDataChannelSend(dc, slice, t, HIGH_WATER_MARK, null);
+        if (!ok) return;
 
         const sentLen = end - blockOffset;
         blockOffset = end;
@@ -1854,7 +1902,7 @@
     }
 
     let drainTries = 0;
-    while (dc.readyState === 'open' && dc.bufferedAmount > 0 && drainTries < 600) {
+    while (dc.readyState === 'open' && dc.bufferedAmount > 0 && drainTries < 1200) {
       if (t.cancelled || !state.isConnected) return;
       await new Promise((r) => setTimeout(r, 20));
       drainTries++;
@@ -1878,13 +1926,12 @@
       const dc = getLaneDataChannel(laneObj);
       if (!dc) return;
 
-      // Read-ahead pipelining: start reading next stripe while pushing current stripe
       let curStripe = claimStripe();
       let curPromise = curStripe ? t.file.slice(curStripe.start, curStripe.end).arrayBuffer() : null;
 
       while (curStripe) {
         if (t.cancelled || !state.isConnected) return;
-        if (t.paused) {
+        if (t.paused || t.throttled) {
           await waitWhilePaused(t);
           if (t.cancelled || !state.isConnected) return;
         }
@@ -1892,7 +1939,6 @@
         const stripeBuf = await curPromise;
         const stripeStart = curStripe.start;
 
-        // Immediately prefetch the next stripe for zero-gap throughput
         curStripe = claimStripe();
         curPromise = curStripe ? t.file.slice(curStripe.start, curStripe.end).arrayBuffer() : null;
 
@@ -1901,17 +1947,6 @@
 
         while (localPos < stripeView.byteLength) {
           if (t.cancelled || !state.isConnected) return;
-          if (t.paused) {
-            await waitWhilePaused(t);
-            if (t.cancelled || !state.isConnected) return;
-          }
-
-          if (dc.readyState !== 'open') return;
-          if (dc.bufferedAmount >= LANE_HIGH_WATER_MARK) {
-            await waitForBufferDrain(dc, 80);
-            if (t.cancelled || !state.isConnected) return;
-          }
-
           const end = Math.min(localPos + payloadMax, stripeView.byteLength);
           const payloadLen = end - localPos;
           const absOffset = stripeStart + localPos;
@@ -1923,13 +1958,8 @@
           dv.setUint32(4, absOffset >>> 0, true);
           new Uint8Array(frame, TURBO_HEADER_BYTES).set(stripeView.subarray(localPos, end));
 
-          try {
-            dc.send(frame);
-          } catch {
-            await waitForBufferDrain(dc, 30);
-            if (t.cancelled || !state.isConnected || dc.readyState !== 'open') return;
-            dc.send(frame);
-          }
+          const ok = await safeDataChannelSend(dc, frame, t, LANE_HIGH_WATER_MARK, lanes);
+          if (!ok) return;
 
           localPos = end;
           totalSent += payloadLen;
@@ -1941,9 +1971,8 @@
 
     await Promise.all(lanes.map((laneObj) => runLane(laneObj)));
 
-    // Wait for every parallel lane's send buffer to drain before signalling file-end
     let drainTries = 0;
-    while (drainTries < 800) {
+    while (drainTries < 1600) {
       if (t.cancelled || !state.isConnected) return;
       const anyBuffered = lanes.some((laneObj) => {
         const dc = getLaneDataChannel(laneObj);
@@ -1955,9 +1984,9 @@
     }
   }
 
-  function waitForBufferDrain(dc, fallbackMs = 150) {
+  function waitForBufferDrain(dc, targetBytes = LOW_WATER_THRESHOLD, t = null, pollMs = 25) {
     return new Promise((resolve) => {
-      if (!dc || dc.readyState !== 'open' || dc.bufferedAmount <= LOW_WATER_THRESHOLD) {
+      if (!dc || dc.readyState !== 'open' || dc.bufferedAmount <= targetBytes || (t && t.cancelled)) {
         return resolve();
       }
       let settled = false;
@@ -1965,12 +1994,21 @@
         if (settled) return;
         settled = true;
         dc.removeEventListener('bufferedamountlow', onLow);
-        clearTimeout(timer);
+        clearInterval(checker);
+        clearTimeout(safetyTimer);
         resolve();
       };
-      const onLow = () => done();
-      dc.addEventListener('bufferedamountlow', onLow, { once: true });
-      const timer = setTimeout(done, fallbackMs);
+      const onLow = () => {
+        if (!dc || dc.bufferedAmount <= targetBytes) done();
+      };
+      dc.addEventListener('bufferedamountlow', onLow);
+      const checker = setInterval(() => {
+        if (!dc || dc.readyState !== 'open' || dc.bufferedAmount <= targetBytes || (t && t.cancelled) || !state.isConnected) {
+          done();
+        }
+      }, pollMs);
+      // Safety ceiling per single wait cycle (caller re-checks bufferedAmount in loop!)
+      const safetyTimer = setTimeout(done, 400);
     });
   }
 
@@ -2067,18 +2105,37 @@
     }
   }
 
+  function maybeThrottleDiskReceiver(t) {
+    if (t.storageMode !== 'disk') return;
+    const queued = (t.inFlightDiskBytes || 0);
+    if (!t.throttled && queued >= RECV_THROTTLE_HIGH) {
+      t.throttled = true;
+      sendControl({ type: 'file-throttle', id: t.id, active: true });
+    } else if (t.throttled && queued <= RECV_THROTTLE_LOW) {
+      t.throttled = false;
+      sendControl({ type: 'file-throttle', id: t.id, active: false });
+    }
+  }
+
   function flushSingleTurboLane(t, laneIdx) {
     const lb = t.turboLaneBuffers.get(laneIdx);
     if (!t.writable || !lb || lb.chunks.length === 0) return t.writeChain;
     t.turboLaneBuffers.delete(laneIdx);
     const pos = lb.startOffset;
+    const writeBytes = lb.bytes;
     const blob = new Blob(lb.chunks);
+    t.inFlightDiskBytes = (t.inFlightDiskBytes || 0) + writeBytes;
+    maybeThrottleDiskReceiver(t);
     t.writeChain = t.writeChain
       .then(() => t.writable && t.writable.write({ type: 'write', position: pos, data: blob }))
       .catch((err) => {
         t.status = 'error';
         t.note = `Disk write failed: ${err?.message || 'error'}`;
         renderTransferItem(t);
+      })
+      .finally(() => {
+        t.inFlightDiskBytes = Math.max(0, (t.inFlightDiskBytes || 0) - writeBytes);
+        maybeThrottleDiskReceiver(t);
       });
     return t.writeChain;
   }
@@ -2113,16 +2170,23 @@
   function flushDiskBuffers(t) {
     if (!t.writable || t.pendingWriteBuffers.length === 0) return t.writeChain;
     const batch = t.pendingWriteBuffers;
+    const writeBytes = t.pendingWriteBytes;
     t.pendingWriteBuffers = [];
     t.pendingWriteBytes = 0;
 
     const blob = new Blob(batch);
+    t.inFlightDiskBytes = (t.inFlightDiskBytes || 0) + writeBytes;
+    maybeThrottleDiskReceiver(t);
     t.writeChain = t.writeChain
       .then(() => t.writable && t.writable.write(blob))
       .catch((err) => {
         t.status = 'error';
         t.note = `Disk write failed: ${err?.message || 'error'}`;
         renderTransferItem(t);
+      })
+      .finally(() => {
+        t.inFlightDiskBytes = Math.max(0, (t.inFlightDiskBytes || 0) - writeBytes);
+        maybeThrottleDiskReceiver(t);
       });
     return t.writeChain;
   }
@@ -2221,6 +2285,7 @@
     if (!t || t.dir !== 'send' || !t.file || !state.isConnected) return;
     t.transferred = 0;
     t.paused = false;
+    t.throttled = false;
     t.cancelled = false;
     t.accepted = false;
     t.acceptResolver = null;
@@ -2357,7 +2422,13 @@
 
     let statusText = '';
     if (t.status === 'queued') statusText = 'Queued';
-    else if (t.status === 'awaiting-accept') statusText = t.dir === 'send' ? 'Waiting for accept' : 'Ready to receive';
+    else if (t.status === 'awaiting-accept') {
+      if (t.dir === 'recv' && !hasDiskStreamAPI && t.size > 1024 * 1024 * 1024) {
+        statusText = '⚠ >1 GB RAM mode (use Chrome/Edge desktop)';
+      } else {
+        statusText = t.dir === 'send' ? 'Waiting for accept' : 'Ready to receive';
+      }
+    }
     else if (t.status === 'transferring') {
       statusText = `${pct.toFixed(1)}% · ${formatSpeed(t.speedBps)}${t.etaSec > 0 ? ' · ETA ' + formatEta(t.etaSec) : ''}`;
     } else if (t.status === 'paused') statusText = 'Paused';
