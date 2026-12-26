@@ -869,14 +869,62 @@ html[data-theme="dark"] .chip-size {
   box-shadow: 0 0 0 3px var(--accent-glow);
 }
 
+.connect-stage {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 13px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-strong);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+html[data-theme="dark"] .connect-stage {
+  color: var(--accent);
+}
+
+.stage-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-border);
+  border-top-color: var(--accent);
+  animation: spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
 .error-banner {
-  padding: 10px 14px;
+  padding: 11px 14px;
   border-radius: 10px;
   background: var(--danger-bg);
   border: 1px solid rgba(225, 29, 72, 0.3);
   color: var(--danger-text);
   font-size: 0.84rem;
   line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.turn-json-input {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  resize: vertical;
+  margin-top: 2px;
 }
 
 /* Buttons */
