@@ -927,6 +927,37 @@ html[data-theme="dark"] .connect-stage {
   margin-top: 2px;
 }
 
+.diag-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.diag-box {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.55;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.diag-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.diag-ok { color: var(--ok-text); font-weight: 700; }
+.diag-warn { color: var(--warn-text); font-weight: 700; }
+.diag-bad { color: var(--danger-text); font-weight: 700; }
+
 /* Buttons */
 .btn {
   appearance: none;
