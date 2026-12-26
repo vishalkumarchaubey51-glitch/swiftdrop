@@ -25,8 +25,15 @@
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' }
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:global.stun.twilio.com:3478' },
+    { urls: 'stun:stun.relay.metered.ca:80' }
   ];
+  const CONNECT_TIMEOUT_MS = 28000;
+  const MAX_CONNECT_ATTEMPTS = 2;
+  const TURBO_STAGGER_MS = IS_MOBILE ? 220 : 120;
 
   const DEFAULT_SETTINGS = {
     theme: 'light',
@@ -131,7 +138,12 @@
     joinForm: $('joinForm'),
     joinCodeInput: $('joinCodeInput'),
     connectBtn: $('connectBtn'),
+    joinStage: $('joinStage'),
+    joinStageText: $('joinStageText'),
     joinError: $('joinError'),
+    joinErrorText: $('joinErrorText'),
+    retryConnectBtn: $('retryConnectBtn'),
+    openTurnSetupBtn: $('openTurnSetupBtn'),
     activeRoomLabel: $('activeRoomLabel'),
     routeBadge: $('routeBadge'),
     turboBadge: $('turboBadge'),
@@ -182,6 +194,7 @@
     turnUrlInput: $('turnUrlInput'),
     turnUserInput: $('turnUserInput'),
     turnPassInput: $('turnPassInput'),
+    turnJsonInput: $('turnJsonInput'),
     resetSettingsBtn: $('resetSettingsBtn'),
     saveSettingsBtn: $('saveSettingsBtn'),
     tunnelCmd: $('tunnelCmd'),
@@ -486,13 +499,50 @@
     el.globalStatusText.textContent = label;
   }
 
+  function setJoinStage(msg) {
+    if (!msg) {
+      el.joinStage.hidden = true;
+      el.joinStageText.textContent = '';
+    } else {
+      el.joinStage.hidden = false;
+      el.joinStageText.textContent = msg;
+    }
+  }
+
   function setJoinError(msg) {
     if (!msg) {
       el.joinError.hidden = true;
-      el.joinError.textContent = '';
+      el.joinErrorText.textContent = '';
     } else {
+      setJoinStage('');
       el.joinError.hidden = false;
-      el.joinError.textContent = msg;
+      el.joinErrorText.textContent = msg;
+    }
+  }
+
+  function parseTurnJsonSnippet(raw) {
+    const text = (raw || '').trim();
+    if (!text) return null;
+    try {
+      const parsed = JSON.parse(text);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.iceServers)
+          ? parsed.iceServers
+          : [parsed];
+      const turnEntry = list.find((s) => {
+        const u = Array.isArray(s?.urls) ? s.urls.join(',') : String(s?.urls || '');
+        return /turns?:/i.test(u);
+      });
+      if (!turnEntry) return null;
+      const urls = Array.isArray(turnEntry.urls) ? turnEntry.urls.join(', ') : String(turnEntry.urls || '');
+      return {
+        turnUrl: urls,
+        turnUser: String(turnEntry.username || ''),
+        turnPass: String(turnEntry.credential || '')
+      };
+    } catch {
+      return null;
     }
   }
 
@@ -718,17 +768,21 @@
   function openInitiatorTurboLanes(roomCode) {
     closeTurboLanes();
     if (!state.peer || state.peer.destroyed) return;
+    // Stagger auxiliary lane handshakes so mobile/public signaling isn't flooded
     for (let i = 0; i < TURBO_LANE_COUNT; i++) {
-      try {
-        const laneConn = state.peer.connect(PEER_PREFIX + roomCode, {
-          reliable: true,
-          serialization: 'raw',
-          metadata: { kind: 'turbo-lane', lane: i, room: roomCode }
-        });
-        attachTurboLaneConn(laneConn, i);
-      } catch {
-        /* fallback gracefully to fewer lanes */
-      }
+      setTimeout(() => {
+        if (!state.isConnected || !state.peer || state.peer.destroyed) return;
+        try {
+          const laneConn = state.peer.connect(PEER_PREFIX + roomCode, {
+            reliable: true,
+            serialization: 'raw',
+            metadata: { kind: 'turbo-lane', lane: i, room: roomCode }
+          });
+          attachTurboLaneConn(laneConn, i);
+        } catch {
+          /* fallback gracefully to fewer lanes */
+        }
+      }, i * TURBO_STAGGER_MS + 120);
     }
   }
 
@@ -768,7 +822,11 @@
     setStatus('idle', 'Creating room…');
 
     const peer = new window.Peer(PEER_PREFIX + code, {
-      config: { iceServers: buildIceServers() },
+      pingInterval: 5000,
+      config: {
+        iceServers: buildIceServers(),
+        iceCandidatePoolSize: 10
+      },
       debug: 0
     });
     state.peer = peer;
@@ -777,7 +835,7 @@
       if (state.peer !== peer) return;
       setStatus('ready', 'Waiting for peer');
       el.hostHelperText.textContent =
-        'Room is live. Share the code, link, or QR — transfer starts immediately when your peer joins.';
+        'Room is live. Keep this tab open and share the code, link, or QR — transfer starts immediately when your peer joins.';
     });
 
     peer.on('connection', (conn) => {
@@ -830,62 +888,130 @@
     });
   }
 
-  function connectToRoom(rawInput) {
+  let lastJoinAttemptCode = '';
+
+  function connectToRoom(rawInput, attempt = 1) {
     const code = extractRoomCode(rawInput);
     setJoinError('');
 
     if (code.length < 4) {
+      setJoinStage('');
       setJoinError('Please enter a valid room code or paste a SwiftDrop share link.');
       return;
     }
 
+    if (code === state.myRoomCode && state.mode === 'join' && !state.isConnected && attempt === 1) {
+      setJoinError(
+        `Code "${code}" belongs to THIS tab's Send room. Open a second tab or another device to join it!`
+      );
+      return;
+    }
+
     if (typeof window.Peer !== 'function') {
+      setJoinStage('');
       setJoinError('PeerJS failed to load. Check your internet connection and reload.');
       return;
     }
 
+    lastJoinAttemptCode = code;
     el.joinCodeInput.value = code;
     destroyPeer();
-    setStatus('idle', 'Connecting…');
+    setStatus('idle', attempt > 1 ? `Retrying (${attempt}/${MAX_CONNECT_ATTEMPTS})…` : 'Connecting…');
+    setJoinStage(
+      attempt > 1
+        ? `Retrying connection to ${code} (attempt ${attempt}/${MAX_CONNECT_ATTEMPTS})…`
+        : `1/3 Connecting to signaling server…`
+    );
     el.connectBtn.disabled = true;
-    el.connectBtn.textContent = 'Connecting…';
+    el.connectBtn.textContent = attempt > 1 ? 'Retrying…' : 'Connecting…';
 
     const peer = new window.Peer({
-      config: { iceServers: buildIceServers() },
+      pingInterval: 5000,
+      config: {
+        iceServers: buildIceServers(),
+        iceCandidatePoolSize: 10
+      },
       debug: 0
     });
     state.peer = peer;
 
+    let settled = false;
     let didOpen = false;
-    const timeoutId = setTimeout(() => {
-      if (!didOpen && state.peer === peer && !state.isConnected) {
-        resetJoinButton();
-        setStatus('error', 'Timed out');
-        setJoinError(
-          'Connection timed out. Make sure the sender tab is open, or add a free TURN server in Settings if both devices are on strict 4G/5G.'
-        );
+    let iceRestarted = false;
+
+    const failAndMaybeRetry = (msg, allowRetry = true) => {
+      if (settled || state.peer !== peer || state.isConnected) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      if (allowRetry && attempt < MAX_CONNECT_ATTEMPTS) {
+        setJoinStage('First attempt stalled — retrying automatically…');
+        setTimeout(() => connectToRoom(code, attempt + 1), 650);
+        return;
       }
-    }, 20000);
+      resetJoinButton();
+      setJoinStage('');
+      setStatus('error', 'Timed out');
+      setJoinError(msg);
+    };
+
+    const timeoutId = setTimeout(() => {
+      failAndMaybeRetry(
+        `Could not connect to room "${code}". Make sure: (1) sender's tab is open & awake, (2) both links use the same code, or (3) tap "Setup Free TURN (4G/5G)" below if using strict mobile data (Jio/Airtel).`,
+        true
+      );
+    }, CONNECT_TIMEOUT_MS);
 
     peer.on('open', () => {
-      if (state.peer !== peer) return;
+      if (state.peer !== peer || settled) return;
+      setJoinStage(`2/3 Finding room ${code}…`);
       const conn = peer.connect(PEER_PREFIX + code, {
         reliable: true,
         serialization: 'raw'
       });
-      attachConnection(conn, code, () => {
-        didOpen = true;
-        clearTimeout(timeoutId);
-        resetJoinButton();
-      }, true);
+
+      // Surface live ICE progress & trigger one fast ICE restart if checking stalls
+      conn.on('iceStateChanged', (iceState) => {
+        if (state.peer !== peer || didOpen) return;
+        if (iceState === 'checking') {
+          setJoinStage(`3/3 Negotiating direct P2P route…`);
+        } else if (iceState === 'connected' || iceState === 'completed') {
+          setJoinStage(`Opening secure encrypted channel…`);
+        } else if (iceState === 'failed') {
+          if (!iceRestarted && conn.peerConnection && typeof conn.peerConnection.restartIce === 'function') {
+            iceRestarted = true;
+            setJoinStage(`Direct route blocked — restarting ICE…`);
+            try {
+              conn.peerConnection.restartIce();
+            } catch {
+              /* ignore */
+            }
+          } else {
+            failAndMaybeRetry(
+              `Network firewall/NAT blocked direct P2P for room "${code}". Tap "Setup Free TURN (4G/5G)" below to relay securely over mobile data.`,
+              false
+            );
+          }
+        }
+      });
+
+      attachConnection(
+        conn,
+        code,
+        () => {
+          didOpen = true;
+          settled = true;
+          clearTimeout(timeoutId);
+          setJoinStage('');
+          resetJoinButton();
+        },
+        true
+      );
     });
 
     peer.on('error', (err) => {
       if (state.peer !== peer) return;
-      clearTimeout(timeoutId);
-      resetJoinButton();
-      setStatus('error', 'Failed');
-      setJoinError(friendlyPeerError(err, code));
+      const retryable = err?.type === 'network' || err?.type === 'server-error' || err?.type === 'socket-error';
+      failAndMaybeRetry(friendlyPeerError(err, code), retryable);
     });
   }
 
@@ -2339,6 +2465,41 @@
       connectToRoom(el.joinCodeInput.value);
     });
     el.joinCodeInput.addEventListener('input', () => setJoinError(''));
+    el.retryConnectBtn.addEventListener('click', () => {
+      const code = el.joinCodeInput.value || lastJoinAttemptCode;
+      if (code) connectToRoom(code, 1);
+    });
+    el.openTurnSetupBtn.addEventListener('click', () => {
+      syncSettingsUI();
+      openModal(el.settingsModal);
+      setTimeout(() => {
+        el.turnJsonInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.turnJsonInput.focus();
+      }, 120);
+    });
+
+    // Auto-fill TURN fields when user pastes Metered iceServers JSON
+    el.turnJsonInput.addEventListener('input', () => {
+      const parsed = parseTurnJsonSnippet(el.turnJsonInput.value);
+      if (parsed) {
+        el.turnUrlInput.value = parsed.turnUrl;
+        el.turnUserInput.value = parsed.turnUser;
+        el.turnPassInput.value = parsed.turnPass;
+        toast('TURN credentials auto-filled from JSON!', 'ok');
+      }
+    });
+
+    // Keep PeerJS signaling alive when returning from WhatsApp / background tabs on mobile
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.peer && !state.peer.destroyed && state.peer.disconnected && !state.isConnected) {
+        try {
+          state.peer.reconnect();
+          toast('Reconnected to room signaling…', 'info', 2000);
+        } catch {
+          /* ignore */
+        }
+      }
+    });
 
     // Disconnect
     el.disconnectBtn.addEventListener('click', () => {
@@ -2612,7 +2773,7 @@
     syncSettingsUI();
     bindEvents();
 
-    // Auto-join from ?room=CODE, ?r=CODE, or #CODE
+    // Check URL auto-join (?room=CODE, ?r=CODE, or #CODE)
     const params = new URLSearchParams(window.location.search);
     const hashRaw = (window.location.hash || '').replace(/^#/, '');
     const joinCode = normalizeRoomCode(params.get('room') || params.get('r') || (hashRaw.length >= 4 ? hashRaw : ''));
@@ -2620,10 +2781,13 @@
     if (joinCode && joinCode.length >= 4) {
       switchMode('join');
       el.joinCodeInput.value = joinCode;
-      state.myRoomCode = generateRoomCode();
+      // Keep a DIFFERENT code ready if user later switches to Send tab
+      let fallbackHost = generateRoomCode();
+      if (fallbackHost === joinCode) fallbackHost = generateRoomCode();
+      state.myRoomCode = fallbackHost;
       el.myRoomCode.textContent = state.myRoomCode;
       refreshShareLinkUI(state.myRoomCode);
-      setTimeout(() => connectToRoom(joinCode), 250);
+      setTimeout(() => connectToRoom(joinCode, 1), 150);
     } else {
       createHostPeer(generateRoomCode());
     }
