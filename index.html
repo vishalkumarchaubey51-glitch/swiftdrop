@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=8" />
 </head>
 <body>
   <div class="bg-grid" aria-hidden="true"></div>
@@ -406,7 +406,7 @@
     </main>
 
     <footer class="footer">
-      <span><strong>SwiftDrop</strong> — Pure P2P WebRTC file transfer</span>
+      <span><strong>SwiftDrop</strong> <span class="mono" style="opacity:.7">v8</span> — Pure P2P WebRTC file transfer</span>
       <span class="footer-sep">·</span>
       <span>Files &amp; notes never touch any server</span>
       <span class="footer-sep">·</span>
@@ -437,10 +437,10 @@
         <div class="setting-group">
           <label class="field-label" for="chunkSizeSelect">Transfer Chunk Size</label>
           <select id="chunkSizeSelect" class="select-input">
-            <option value="0">Auto Max (Recommended — up to 256 KB)</option>
-            <option value="65536">64 KB — Maximum Compatibility</option>
+            <option value="0">Auto Safe (Recommended — 64 KB zero-overflow)</option>
+            <option value="65536">64 KB — Rock Solid (Best for 1 GB – 100 GB+)</option>
             <option value="131072">128 KB — High Speed Desktop</option>
-            <option value="262144">256 KB — Ultra Speed (auto-clamped to peer limit)</option>
+            <option value="262144">256 KB — Ultra LAN Only</option>
           </select>
           <p class="setting-hint">Automatically negotiates the safe maximum with the connected device.</p>
         </div>
@@ -593,6 +593,6 @@
   <!-- External Libraries (CDN) -->
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
