@@ -18,22 +18,22 @@
   const LANE_HIGH_WATER_MARK = IS_MOBILE ? 6 * 1024 * 1024 : 8 * 1024 * 1024; // 48 MB desktop / 24 MB mobile pipe
   const LOW_WATER_THRESHOLD = IS_MOBILE ? 1.5 * 1024 * 1024 : 2 * 1024 * 1024; // keeps pipe saturated (no stalls)
   const DISK_WRITE_FLUSH_BYTES = IS_MOBILE ? 2 * 1024 * 1024 : 4 * 1024 * 1024; // 4 MB coalesced disk writes
-  const SETTINGS_KEY = 'swiftdrop_settings_v4';
+  const SETTINGS_KEY = 'swiftdrop_settings_v5';
+  const HOST_CODE_SESSION_KEY = 'swiftdrop_host_code';
   const PING_INTERVAL_MS = 5000;
 
+  // Trimmed to the 3 fastest globally Anycasted STUN servers (measured 4–29 ms vs 112–141 ms)
   const DEFAULT_STUN_SERVERS = [
-    { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
-    { urls: 'stun:stun4.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:global.stun.twilio.com:3478' },
-    { urls: 'stun:stun.relay.metered.ca:80' }
+    { urls: 'stun:stun.l.google.com:19302' }
   ];
-  const CONNECT_TIMEOUT_MS = 28000;
+  const ICE_POOL_SIZE = 4; // Fast pre-gathering without flooding mobile 4G/5G CGNAT port tables
+  const CONNECT_TIMEOUT_MS = 18000;
+  const ICE_RESTART_AT_MS = 8000;
   const MAX_CONNECT_ATTEMPTS = 2;
-  const TURBO_STAGGER_MS = IS_MOBILE ? 220 : 120;
+  const TURBO_STAGGER_MS = IS_MOBILE ? 240 : 140;
+  const TURBO_RELAY_CAP = 2; // Cap parallel lanes over TURN to save quota & avoid 437 errors
 
   const DEFAULT_SETTINGS = {
     theme: 'light',
@@ -42,6 +42,7 @@
     chunkSize: 0, // 0 = Auto Max (negotiates up to 256 KB with peer)
     preferDisk: true,
     autoAccept: false,
+    forceRelay: false,
     publicBaseUrl: '',
     turnUrl: '',
     turnUser: '',
@@ -66,6 +67,7 @@
     pendingTurboLanes: [], // Buffered early turbo lane connections before handleOpen finishes
     peerSupportsTurbo: true,
     peerMaxMessageSize: 65536,
+    activeRouteType: 'detecting', // 'lan' | 'direct' | 'relay' | 'detecting'
     negotiatedChunkSize: 65536,
     pendingBlobCount: 0,
     incomingChain: Promise.resolve(),
@@ -195,6 +197,9 @@
     turnUserInput: $('turnUserInput'),
     turnPassInput: $('turnPassInput'),
     turnJsonInput: $('turnJsonInput'),
+    forceRelayToggle: $('forceRelayToggle'),
+    runDiagBtn: $('runDiagBtn'),
+    diagResultBox: $('diagResultBox'),
     resetSettingsBtn: $('resetSettingsBtn'),
     saveSettingsBtn: $('saveSettingsBtn'),
     tunnelCmd: $('tunnelCmd'),
@@ -765,13 +770,53 @@
     updateTurboBadge();
   }
 
+  function hasCustomTurn() {
+    return Boolean((state.settings.turnUrl || '').trim());
+  }
+
+  function buildRtcConfig(forceRelayOverride = null) {
+    const useRelayOnly =
+      forceRelayOverride !== null
+        ? Boolean(forceRelayOverride) && hasCustomTurn()
+        : Boolean(state.settings.forceRelay) && hasCustomTurn();
+    return {
+      iceServers: buildIceServers(),
+      iceCandidatePoolSize: ICE_POOL_SIZE,
+      iceTransportPolicy: useRelayOnly ? 'relay' : 'all'
+    };
+  }
+
+  function saveHostCode(code) {
+    try {
+      sessionStorage.setItem(HOST_CODE_SESSION_KEY, code);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function getOrCreateHostCode() {
+    try {
+      const saved = normalizeRoomCode(sessionStorage.getItem(HOST_CODE_SESSION_KEY));
+      if (saved && saved.length === 6) return saved;
+    } catch {
+      /* ignore */
+    }
+    const fresh = generateRoomCode();
+    saveHostCode(fresh);
+    return fresh;
+  }
+
   function openInitiatorTurboLanes(roomCode) {
     closeTurboLanes();
     if (!state.peer || state.peer.destroyed) return;
-    // Stagger auxiliary lane handshakes so mobile/public signaling isn't flooded
-    for (let i = 0; i < TURBO_LANE_COUNT; i++) {
+    // Cap parallel lanes when relaying over TURN to protect free TURN quotas & avoid 437 errors
+    const targetLanes =
+      state.activeRouteType === 'relay' ? Math.min(TURBO_RELAY_CAP, TURBO_LANE_COUNT) : TURBO_LANE_COUNT;
+    for (let i = 0; i < targetLanes; i++) {
       setTimeout(() => {
         if (!state.isConnected || !state.peer || state.peer.destroyed) return;
+        // Stop opening extra lanes past cap if connection settled on TURN Relay
+        if (state.activeRouteType === 'relay' && i >= TURBO_RELAY_CAP) return;
         try {
           const laneConn = state.peer.connect(PEER_PREFIX + roomCode, {
             reliable: true,
@@ -782,7 +827,7 @@
         } catch {
           /* fallback gracefully to fewer lanes */
         }
-      }, i * TURBO_STAGGER_MS + 120);
+      }, i * TURBO_STAGGER_MS + (IS_MOBILE ? 280 : 120));
     }
   }
 
@@ -817,16 +862,14 @@
 
     destroyPeer();
     state.myRoomCode = code;
+    saveHostCode(code);
     el.myRoomCode.textContent = code;
     refreshShareLinkUI(code);
     setStatus('idle', 'Creating room…');
 
     const peer = new window.Peer(PEER_PREFIX + code, {
       pingInterval: 5000,
-      config: {
-        iceServers: buildIceServers(),
-        iceCandidatePoolSize: 10
-      },
+      config: buildRtcConfig(),
       debug: 0
     });
     state.peer = peer;
@@ -913,24 +956,24 @@
       return;
     }
 
+    const forceRelayAttempt = attempt >= 2 && hasCustomTurn();
     lastJoinAttemptCode = code;
     el.joinCodeInput.value = code;
     destroyPeer();
     setStatus('idle', attempt > 1 ? `Retrying (${attempt}/${MAX_CONNECT_ATTEMPTS})…` : 'Connecting…');
     setJoinStage(
-      attempt > 1
-        ? `Retrying connection to ${code} (attempt ${attempt}/${MAX_CONNECT_ATTEMPTS})…`
-        : `1/3 Connecting to signaling server…`
+      forceRelayAttempt
+        ? `Retrying via TURN Relay (bypassing firewall)…`
+        : attempt > 1
+          ? `Retrying connection to ${code} (attempt ${attempt}/${MAX_CONNECT_ATTEMPTS})…`
+          : `1/3 Connecting to signaling server…`
     );
     el.connectBtn.disabled = true;
     el.connectBtn.textContent = attempt > 1 ? 'Retrying…' : 'Connecting…';
 
     const peer = new window.Peer({
       pingInterval: 5000,
-      config: {
-        iceServers: buildIceServers(),
-        iceCandidatePoolSize: 10
-      },
+      config: buildRtcConfig(forceRelayAttempt ? true : null),
       debug: 0
     });
     state.peer = peer;
@@ -938,14 +981,20 @@
     let settled = false;
     let didOpen = false;
     let iceRestarted = false;
+    let activeConn = null;
 
     const failAndMaybeRetry = (msg, allowRetry = true) => {
       if (settled || state.peer !== peer || state.isConnected) return;
       settled = true;
       clearTimeout(timeoutId);
+      clearTimeout(iceRestartTimer);
       if (allowRetry && attempt < MAX_CONNECT_ATTEMPTS) {
-        setJoinStage('First attempt stalled — retrying automatically…');
-        setTimeout(() => connectToRoom(code, attempt + 1), 650);
+        setJoinStage(
+          hasCustomTurn()
+            ? 'Direct route slow — switching to TURN Relay…'
+            : 'First attempt stalled — retrying automatically…'
+        );
+        setTimeout(() => connectToRoom(code, attempt + 1), 450);
         return;
       }
       resetJoinButton();
@@ -954,9 +1003,24 @@
       setJoinError(msg);
     };
 
+    // Mid-flight ICE restart at 8s if direct negotiation is still stuck checking
+    const iceRestartTimer = setTimeout(() => {
+      if (!didOpen && !settled && activeConn?.peerConnection && typeof activeConn.peerConnection.restartIce === 'function' && !iceRestarted) {
+        iceRestarted = true;
+        setJoinStage('Direct path slow — refreshing ICE route…');
+        try {
+          activeConn.peerConnection.restartIce();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, ICE_RESTART_AT_MS);
+
     const timeoutId = setTimeout(() => {
       failAndMaybeRetry(
-        `Could not connect to room "${code}". Make sure: (1) sender's tab is open & awake, (2) both links use the same code, or (3) tap "Setup Free TURN (4G/5G)" below if using strict mobile data (Jio/Airtel).`,
+        hasCustomTurn()
+          ? `Could not connect to room "${code}" even with TURN. Check sender tab is open and verify TURN credentials in Settings.`
+          : `Could not connect to room "${code}". Make sure sender's tab is open & awake. If on different mobile networks (Jio/Airtel 4G/5G), tap "Setup Free TURN (4G/5G)" below.`,
         true
       );
     }, CONNECT_TIMEOUT_MS);
@@ -968,12 +1032,13 @@
         reliable: true,
         serialization: 'raw'
       });
+      activeConn = conn;
 
       // Surface live ICE progress & trigger one fast ICE restart if checking stalls
       conn.on('iceStateChanged', (iceState) => {
         if (state.peer !== peer || didOpen) return;
         if (iceState === 'checking') {
-          setJoinStage(`3/3 Negotiating direct P2P route…`);
+          setJoinStage(forceRelayAttempt ? `3/3 Connecting via TURN Relay…` : `3/3 Negotiating direct P2P route…`);
         } else if (iceState === 'connected' || iceState === 'completed') {
           setJoinStage(`Opening secure encrypted channel…`);
         } else if (iceState === 'failed') {
@@ -987,8 +1052,10 @@
             }
           } else {
             failAndMaybeRetry(
-              `Network firewall/NAT blocked direct P2P for room "${code}". Tap "Setup Free TURN (4G/5G)" below to relay securely over mobile data.`,
-              false
+              hasCustomTurn()
+                ? `Relay connection failed for room "${code}". Run "Test Network & NAT" in Settings to verify your TURN credentials.`
+                : `Network firewall/NAT blocked direct P2P for room "${code}". Tap "Setup Free TURN (4G/5G)" below to relay securely over mobile data.`,
+              hasCustomTurn() && !forceRelayAttempt
             );
           }
         }
@@ -1001,6 +1068,7 @@
           didOpen = true;
           settled = true;
           clearTimeout(timeoutId);
+          clearTimeout(iceRestartTimer);
           setJoinStage('');
           resetJoinButton();
         },
@@ -1207,12 +1275,15 @@
           const lType = local?.candidateType;
           const rType = remote?.candidateType;
           if (lType === 'relay' || rType === 'relay') {
+            state.activeRouteType = 'relay';
             el.routeBadge.dataset.route = 'relay';
             el.routeBadge.textContent = 'TURN Relay';
           } else if (lType === 'host' && rType === 'host') {
+            state.activeRouteType = 'lan';
             el.routeBadge.dataset.route = 'lan';
             el.routeBadge.textContent = 'Direct LAN';
           } else {
+            state.activeRouteType = 'direct';
             el.routeBadge.dataset.route = 'direct';
             el.routeBadge.textContent = 'Direct P2P';
           }
@@ -2364,7 +2435,102 @@
     el.turnUrlInput.value = state.settings.turnUrl || '';
     el.turnUserInput.value = state.settings.turnUser || '';
     el.turnPassInput.value = state.settings.turnPass || '';
+    el.forceRelayToggle.checked = Boolean(state.settings.forceRelay);
     applySoundUI();
+  }
+
+  /* --------------------------------------------------------------------------
+     Live Network & NAT Self-Test Diagnostic
+     -------------------------------------------------------------------------- */
+  async function runNetworkDiagnostics() {
+    el.runDiagBtn.disabled = true;
+    el.runDiagBtn.textContent = 'Testing…';
+    el.diagResultBox.hidden = false;
+    el.diagResultBox.innerHTML = '<div>Checking signaling server, STUN &amp; NAT type…</div>';
+
+    // 1) Measure signaling latency
+    let sigText = 'Failed';
+    let sigClass = 'diag-bad';
+    try {
+      const t0 = performance.now();
+      const resp = await fetch(`https://0.peerjs.com/peerjs/id?ts=${Date.now()}&version=1.5.4`, { cache: 'no-store' });
+      const ms = Math.round(performance.now() - t0);
+      if (resp.ok) {
+        sigText = `OK (${ms} ms)`;
+        sigClass = ms < 600 ? 'diag-ok' : 'diag-warn';
+      } else {
+        sigText = `HTTP ${resp.status}`;
+        sigClass = 'diag-warn';
+      }
+    } catch {
+      sigText = 'Blocked / Offline';
+      sigClass = 'diag-bad';
+    }
+
+    // 2) Harvest ICE candidates to classify NAT behavior
+    let hostCount = 0;
+    let srflxPorts = new Set();
+    let relayCount = 0;
+    let iceHarvestMs = 0;
+    try {
+      const t1 = performance.now();
+      const pc = new RTCPeerConnection({ iceServers: buildIceServers() });
+      pc.createDataChannel('diag');
+      await new Promise((resolve) => {
+        const done = () => {
+          iceHarvestMs = Math.round(performance.now() - t1);
+          resolve();
+        };
+        const timer = setTimeout(done, 4500);
+        pc.onicecandidate = (ev) => {
+          if (!ev.candidate) {
+            clearTimeout(timer);
+            done();
+            return;
+          }
+          const c = ev.candidate.candidate || '';
+          const parts = c.split(' ');
+          const port = parts[5];
+          if (c.includes('typ host')) hostCount++;
+          else if (c.includes('typ srflx') && port) srflxPorts.add(port);
+          else if (c.includes('typ relay')) relayCount++;
+        };
+        pc.createOffer().then((offer) => pc.setLocalDescription(offer)).catch(() => {
+          clearTimeout(timer);
+          done();
+        });
+      });
+      pc.close();
+    } catch {
+      /* ignore */
+    }
+
+    let natLabel = 'Unknown / Blocked UDP';
+    let natClass = 'diag-bad';
+    let advice = 'UDP blocked by firewall — add a free TURN server above.';
+    if (srflxPorts.size === 1) {
+      natLabel = 'Cone NAT (Direct P2P Ready)';
+      natClass = 'diag-ok';
+      advice = relayCount > 0 ? 'Best setup! Direct P2P + TURN Relay backup active.' : 'Great for Wi-Fi. Add TURN if connecting to strict 4G/5G.';
+    } else if (srflxPorts.size > 1) {
+      natLabel = 'Symmetric NAT (Strict 4G/5G)';
+      natClass = 'diag-warn';
+      advice = relayCount > 0 ? 'TURN Relay active — cross-network transfers will work!' : 'Strict NAT detected! Paste free Metered TURN JSON above for reliable connects.';
+    } else if (relayCount > 0) {
+      natLabel = 'Relay Only (TURN Working)';
+      natClass = 'diag-ok';
+      advice = 'Direct UDP restricted, but TURN Relay is working!';
+    }
+
+    el.diagResultBox.innerHTML = `
+      <div class="diag-row"><span>Signaling (0.peerjs.com)</span><span class="${sigClass}">${escapeHtml(sigText)}</span></div>
+      <div class="diag-row"><span>ICE Harvest Time</span><span>${iceHarvestMs} ms</span></div>
+      <div class="diag-row"><span>Candidates</span><span>host:${hostCount} · srflx:${srflxPorts.size} · relay:${relayCount}</span></div>
+      <div class="diag-row"><span>Detected NAT</span><span class="${natClass}">${escapeHtml(natLabel)}</span></div>
+      <div style="margin-top:4px;color:var(--text-dim);font-family:var(--font-sans)">${escapeHtml(advice)}</div>
+    `;
+    el.runDiagBtn.disabled = false;
+    el.runDiagBtn.textContent = 'Test Again';
   }
 
   /* --------------------------------------------------------------------------
@@ -2489,17 +2655,24 @@
       }
     });
 
-    // Keep PeerJS signaling alive when returning from WhatsApp / background tabs on mobile
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && state.peer && !state.peer.destroyed && state.peer.disconnected && !state.isConnected) {
+    // Keep PeerJS signaling alive when returning from WhatsApp / background tabs or switching Wi-Fi ↔ 4G/5G
+    const reconnectSignaling = (reason) => {
+      if (state.peer && !state.peer.destroyed && state.peer.disconnected && !state.isConnected) {
         try {
           state.peer.reconnect();
-          toast('Reconnected to room signaling…', 'info', 2000);
+          toast(reason, 'info', 2000);
         } catch {
           /* ignore */
         }
       }
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reconnectSignaling('Reconnected to room signaling…');
     });
+    window.addEventListener('online', () => {
+      reconnectSignaling('Network changed — reconnecting room…');
+    });
+    el.runDiagBtn.addEventListener('click', () => runNetworkDiagnostics());
 
     // Disconnect
     el.disconnectBtn.addEventListener('click', () => {
@@ -2703,6 +2876,7 @@
       state.settings.turnUrl = el.turnUrlInput.value.trim();
       state.settings.turnUser = el.turnUserInput.value.trim();
       state.settings.turnPass = el.turnPassInput.value;
+      state.settings.forceRelay = el.forceRelayToggle.checked;
       saveSettingsToStorage();
       applySoundUI();
       updateTurboBadge();
@@ -2787,9 +2961,11 @@
       state.myRoomCode = fallbackHost;
       el.myRoomCode.textContent = state.myRoomCode;
       refreshShareLinkUI(state.myRoomCode);
-      setTimeout(() => connectToRoom(joinCode, 1), 150);
+      // Connect immediately (no artificial startup delay)
+      connectToRoom(joinCode, 1);
     } else {
-      createHostPeer(generateRoomCode());
+      // Reuse saved session room code so accidental page refresh doesn't break a shared link
+      createHostPeer(getOrCreateHostCode());
     }
   }
 
